@@ -7,6 +7,15 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 
+DEFAULT_CAPTIONS = {
+    1: "Absolute peak",
+    2: "Almost #1",
+    3: "Wild turn",
+    4: "Getting good",
+    5: "Warm-up moment",
+}
+
+
 def format_seconds(sec: float) -> str:
     sec = max(0.0, float(sec))
     mins = int(sec // 60)
@@ -99,7 +108,13 @@ def format_fontfile_option(font_path: str | None) -> str:
     return f"fontfile='{norm}':"
 
 
-class Top5Slot:
+def default_caption_for_rank(rank: int) -> str:
+    if rank in DEFAULT_CAPTIONS:
+        return DEFAULT_CAPTIONS[rank]
+    return f"Highlight #{rank}"
+
+
+class ClipSlot:
     def __init__(self, rank: int, path: str = "", start: float = 0.0, end: float = 6.0, caption: str = ""):
         self.rank = int(rank)
         self.path = path
@@ -121,9 +136,9 @@ class Top5Slot:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Top5Slot":
+    def from_dict(cls, data: dict) -> "ClipSlot":
         return cls(
-            rank=data.get("rank", 5),
+            rank=data.get("rank", 1),
             path=data.get("path", ""),
             start=data.get("start", 0.0),
             end=data.get("end", 6.0),
@@ -131,21 +146,16 @@ class Top5Slot:
         )
 
 
-class Top5MomentStudio:
+class VideoCombinerStudio:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("Top 5 Moment Shorts Studio")
-        self.root.geometry("1040x730")
-        self.root.minsize(880, 620)
+        self.root.title("Countdown & Multi-Clip Shorts Studio")
+        self.root.geometry("1060x740")
+        self.root.minsize(900, 630)
         self.ffmpeg_ok = check_ffmpeg()
         self.font_path = find_default_font()
-        self.slots: list[Top5Slot] = [
-            Top5Slot(5, "", 0.0, 6.0, "Warm-up moment"),
-            Top5Slot(4, "", 0.0, 6.0, "Getting good"),
-            Top5Slot(3, "", 0.0, 6.0, "Wild turn"),
-            Top5Slot(2, "", 0.0, 7.0, "Almost #1"),
-            Top5Slot(1, "", 0.0, 8.0, "Absolute peak"),
-        ]
+        self.clip_count: int = 5
+        self.slots: list[ClipSlot] = self._build_default_slots(self.clip_count)
         self.selected_idx: int = 0
         self._setup_styles()
         self._build_ui()
@@ -156,6 +166,15 @@ class Top5MomentStudio:
                 "FFmpeg Not Found",
                 "FFmpeg or FFprobe was not found in PATH. Video export requires FFmpeg.",
             )
+
+    def _build_default_slots(self, count: int) -> list[ClipSlot]:
+        # Countdown order (#N -> #1) so the final clip lands on #1
+        ranks = list(range(count, 0, -1))
+        result: list[ClipSlot] = []
+        for r in ranks:
+            end_sec = 8.0 if r == 1 else (7.0 if r == 2 else 6.0)
+            result.append(ClipSlot(r, "", 0.0, end_sec, default_caption_for_rank(r)))
+        return result
 
     def _setup_styles(self):
         style = ttk.Style(self.root)
@@ -180,6 +199,7 @@ class Top5MomentStudio:
         style.configure("TLabelframe", background=panel, foreground=fg, bordercolor="#322E44")
         style.configure("TLabelframe.Label", background=panel, foreground="#C4B5FD", font=("Segoe UI", 10, "bold"))
         style.configure("TEntry", fieldbackground="#2A2738", foreground=fg, insertcolor=fg)
+        style.configure("TSpinbox", fieldbackground="#2A2738", foreground=fg, insertcolor=fg)
         style.configure("TCombobox", fieldbackground="#2A2738", foreground=fg)
         style.configure(
             "Accent.TButton",
@@ -210,7 +230,7 @@ class Top5MomentStudio:
     def _build_ui(self):
         top_bar = ttk.Frame(self.root, padding=(16, 12, 16, 6))
         top_bar.pack(fill="x")
-        ttk.Label(top_bar, text="Top 5 Moment Shorts Studio", style="Header.TLabel").pack(side="left")
+        ttk.Label(top_bar, text="Countdown & Multi-Clip Shorts Studio", style="Header.TLabel").pack(side="left")
         status_text = "FFmpeg: Ready" if self.ffmpeg_ok else "FFmpeg: Missing"
         status_color = "#34D399" if self.ffmpeg_ok else "#F87171"
         tk.Label(
@@ -223,20 +243,47 @@ class Top5MomentStudio:
 
         tpl_bar = ttk.Frame(self.root, style="Panel.TFrame", padding=(14, 10))
         tpl_bar.pack(fill="x", padx=16, pady=(2, 8))
-        ttk.Label(tpl_bar, text="Template:", style="Panel.TLabel", font=("Segoe UI", 10, "bold")).pack(side="left")
-        ttk.Label(tpl_bar, text="Top 5", style="Panel.TLabel", font=("Segoe UI", 11, "bold")).pack(
-            side="left", padx=(4, 6)
+
+        ttk.Label(tpl_bar, text="Clips:", style="Panel.TLabel", font=("Segoe UI", 10, "bold")).pack(
+            side="left", padx=(0, 4)
         )
+        self.count_var = tk.StringVar(value=str(self.clip_count))
+        count_spin = ttk.Spinbox(
+            tpl_bar,
+            from_=1,
+            to=20,
+            textvariable=self.count_var,
+            width=5,
+            command=self.on_clip_count_change,
+        )
+        count_spin.pack(side="left", padx=(0, 4))
+        count_spin.bind("<Return>", lambda _e: self.on_clip_count_change())
+        count_spin.bind("<FocusOut>", lambda _e: self.on_clip_count_change())
+        ttk.Button(tpl_bar, text="Apply Count", command=self.on_clip_count_change).pack(side="left", padx=(0, 14))
+
+        self.prefix_var = tk.StringVar(value="Top")
+        prefix_entry = ttk.Entry(tpl_bar, textvariable=self.prefix_var, width=6)
+        prefix_entry.pack(side="left", padx=(0, 4))
+        prefix_entry.bind("<KeyRelease>", lambda _e: self._update_preview_banner())
+
+        self.count_label_var = tk.StringVar(value=str(self.clip_count))
+        ttk.Label(tpl_bar, textvariable=self.count_label_var, style="Panel.TLabel", font=("Segoe UI", 11, "bold")).pack(
+            side="left", padx=(0, 6)
+        )
+
         self.topic_var = tk.StringVar(value="highlights")
-        topic_entry = ttk.Entry(tpl_bar, textvariable=self.topic_var, width=22)
+        topic_entry = ttk.Entry(tpl_bar, textvariable=self.topic_var, width=18)
         topic_entry.pack(side="left", padx=(0, 6))
         topic_entry.bind("<KeyRelease>", lambda _e: self._update_preview_banner())
+
         ttk.Label(tpl_bar, text="moment", style="Panel.TLabel", font=("Segoe UI", 11, "bold")).pack(
-            side="left", padx=(0, 14)
+            side="left", padx=(0, 10)
         )
+
         self.preview_banner_var = tk.StringVar()
         self._update_preview_banner()
-        ttk.Label(tpl_bar, textvariable=self.preview_banner_var, style="Muted.TLabel").pack(side="left", padx=(0, 10))
+        ttk.Label(tpl_bar, textvariable=self.preview_banner_var, style="Muted.TLabel").pack(side="left", padx=(0, 8))
+
         ttk.Button(tpl_bar, text="Save Template (.json)", command=self.save_template).pack(side="right", padx=(6, 0))
         ttk.Button(tpl_bar, text="Load Template (.json)", command=self.load_template).pack(side="right")
 
@@ -245,21 +292,26 @@ class Top5MomentStudio:
 
         left_panel = ttk.Frame(pane, style="Panel.TFrame", padding=10)
         pane.add(left_panel, weight=3)
+
+        self.order_header_var = tk.StringVar()
+        self._update_order_header()
         ttk.Label(
             left_panel,
-            text="Rank Order (Default #5 -> #1)",
+            textvariable=self.order_header_var,
             style="Panel.TLabel",
             font=("Segoe UI", 11, "bold"),
         ).pack(anchor="w", pady=(0, 6))
+
         order_btns = ttk.Frame(left_panel, style="Panel.TFrame")
         order_btns.pack(fill="x", pady=(0, 6))
         ttk.Button(order_btns, text="Move Up", command=self.move_up).pack(side="left", padx=(0, 6))
-        ttk.Button(order_btns, text="Move Down", command=self.move_down).pack(side="left", padx=(0, 12))
-        ttk.Button(order_btns, text="Reset #5 -> #1", command=self.reset_rank_order).pack(side="left")
+        ttk.Button(order_btns, text="Move Down", command=self.move_down).pack(side="left", padx=(0, 10))
+        ttk.Button(order_btns, text="Reset Countdown", command=self.reset_countdown_order).pack(side="left", padx=(0, 6))
+        ttk.Button(order_btns, text="Batch Add Videos", command=self.batch_add_videos).pack(side="left")
 
         cols = ("rank", "file", "start", "end", "dur", "caption")
         self.tree = ttk.Treeview(left_panel, columns=cols, show="headings", selectmode="browse")
-        self.tree.heading("rank", text="Rank")
+        self.tree.heading("rank", text="Slot")
         self.tree.heading("file", text="Source Video")
         self.tree.heading("start", text="Start")
         self.tree.heading("end", text="End")
@@ -279,9 +331,9 @@ class Top5MomentStudio:
 
         right_panel = ttk.Frame(pane, style="Panel.TFrame", padding=12)
         pane.add(right_panel, weight=2)
-        slot_box = ttk.Labelframe(right_panel, text="Selected Rank Slot", padding=10)
+        slot_box = ttk.Labelframe(right_panel, text="Selected Clip Slot", padding=10)
         slot_box.pack(fill="x", pady=(0, 10))
-        self.slot_header_var = tk.StringVar(value="Rank #5")
+        self.slot_header_var = tk.StringVar(value="Slot #5")
         ttk.Label(slot_box, textvariable=self.slot_header_var, style="Panel.TLabel", font=("Segoe UI", 10, "bold")).pack(
             anchor="w", pady=(0, 4)
         )
@@ -333,14 +385,14 @@ class Top5MomentStudio:
             values=["title_and_rank", "rank_only", "none"],
         ).grid(row=1, column=1, columnspan=2, sticky="ew", padx=6, pady=3)
         ttk.Label(eg, text="Output:", style="Panel.TLabel").grid(row=2, column=0, sticky="w", pady=3)
-        self.out_var = tk.StringVar(value=str(Path.home() / "Desktop" / "top_5_moment_short.mp4"))
+        self.out_var = tk.StringVar(value=str(Path.home() / "Desktop" / "combined_short.mp4"))
         ttk.Entry(eg, textvariable=self.out_var).grid(row=2, column=1, sticky="ew", padx=6, pady=3)
         ttk.Button(eg, text="Browse", command=self.choose_output).grid(row=2, column=2, pady=3)
         eg.columnconfigure(1, weight=1)
 
         self.export_btn = ttk.Button(
             right_panel,
-            text="Export Top 5 Video",
+            text="Combine & Export Video",
             style="Accent.TButton",
             command=self.start_export,
         )
@@ -355,18 +407,62 @@ class Top5MomentStudio:
         ttk.Label(bottom, textvariable=self.summary_var, font=("Segoe UI", 10, "bold")).pack(side="left")
 
     def _get_full_title(self) -> str:
-        topic = self.topic_var.get().strip() or "something"
-        return f"Top 5 {topic} moment"
+        prefix = self.prefix_var.get().strip() or "Top"
+        topic = self.topic_var.get().strip() or "highlights"
+        return f"{prefix} {len(self.slots)} {topic} moment"
+
+    def _update_order_header(self):
+        n = len(self.slots)
+        self.order_header_var.set(f"Clip Order ({n} clips, default #{n} -> #1)")
 
     def _update_preview_banner(self):
+        self.count_label_var.set(str(len(self.slots)))
         self.preview_banner_var.set(f"Preview: {self._get_full_title()}")
 
     def _update_summary(self):
         total_sec = sum(s.duration for s in self.slots)
         filled = sum(1 for s in self.slots if s.path and os.path.exists(s.path))
         self.summary_var.set(
-            f"Configured: {filled}/{len(self.slots)} slots | Total duration: {format_seconds(total_sec)} ({total_sec:.2f}s)"
+            f"Configured: {filled}/{len(self.slots)} clips | Total duration: {format_seconds(total_sec)} ({total_sec:.2f}s)"
         )
+
+    def on_clip_count_change(self):
+        raw = self.count_var.get().strip()
+        try:
+            new_count = int(raw)
+        except ValueError:
+            messagebox.showerror("Invalid Count", "Enter a whole number between 1 and 20.")
+            self.count_var.set(str(len(self.slots)))
+            return
+        if new_count < 1 or new_count > 20:
+            messagebox.showerror("Out of Range", "Clip count must be between 1 and 20.")
+            self.count_var.set(str(len(self.slots)))
+            return
+
+        current_len = len(self.slots)
+        if new_count == current_len:
+            self._update_preview_banner()
+            self._update_order_header()
+            self._update_summary()
+            return
+
+        if new_count < current_len:
+            # Keep the highest-priority / lowest-rank slots if shrinking, or trim from the top of the list
+            self.slots = self.slots[current_len - new_count :]
+        else:
+            # Prepend higher countdown slots (#(current_len+1) ... #new_count)
+            extra_slots: list[ClipSlot] = []
+            for r in range(new_count, current_len, -1):
+                extra_slots.append(ClipSlot(r, "", 0.0, 6.0, default_caption_for_rank(r)))
+            self.slots = extra_slots + self.slots
+
+        self.clip_count = new_count
+        self.count_var.set(str(new_count))
+        self.selected_idx = min(self.selected_idx, len(self.slots) - 1)
+        self._update_order_header()
+        self._update_preview_banner()
+        self._refresh_slots_table()
+        self._load_slot_to_editor(self.selected_idx)
 
     def _refresh_slots_table(self):
         for iid in self.tree.get_children():
@@ -395,7 +491,7 @@ class Top5MomentStudio:
             return
         self.selected_idx = idx
         s = self.slots[idx]
-        self.slot_header_var.set(f"Editing Rank #{s.rank}")
+        self.slot_header_var.set(f"Editing Slot #{s.rank}")
         if s.path:
             dur = get_media_duration(s.path)
             dur_str = f"Source length: {dur:.2f}s" if dur > 0 else "Source length: unknown"
@@ -413,7 +509,7 @@ class Top5MomentStudio:
 
     def pick_slot_video(self):
         path = filedialog.askopenfilename(
-            title=f"Select Video for Rank #{self.slots[self.selected_idx].rank}",
+            title=f"Select Video for Slot #{self.slots[self.selected_idx].rank}",
             filetypes=[("Video Files", "*.mp4 *.mov *.mkv *.webm *.avi"), ("All Files", "*.*")],
         )
         if not path:
@@ -426,6 +522,30 @@ class Top5MomentStudio:
             s.end = round(min(dur, s.end if s.end > 0 else 6.0), 2)
             if s.end <= s.start:
                 s.end = round(min(dur, 6.0), 2)
+        self._refresh_slots_table()
+        self._load_slot_to_editor(self.selected_idx)
+
+    def batch_add_videos(self):
+        paths = filedialog.askopenfilenames(
+            title="Select Multiple Videos to Fill Slots",
+            filetypes=[("Video Files", "*.mp4 *.mov *.mkv *.webm *.avi"), ("All Files", "*.*")],
+        )
+        if not paths:
+            return
+        selected_files = list(paths)
+        start_i = self.selected_idx
+        for offset, p in enumerate(selected_files):
+            target_idx = start_i + offset
+            if target_idx >= len(self.slots):
+                break
+            slot = self.slots[target_idx]
+            slot.path = p
+            dur = get_media_duration(p)
+            slot.start = 0.0
+            if dur > 0:
+                slot.end = round(min(dur, slot.end if slot.end > 0 else 6.0), 2)
+                if slot.end <= slot.start:
+                    slot.end = round(min(dur, 6.0), 2)
         self._refresh_slots_table()
         self._load_slot_to_editor(self.selected_idx)
 
@@ -459,7 +579,7 @@ class Top5MomentStudio:
     def set_end_to_duration(self):
         s = self.slots[self.selected_idx]
         if not s.path or not os.path.exists(s.path):
-            messagebox.showwarning("No Video", "Select a video file for this rank first.")
+            messagebox.showwarning("No Video", "Select a video file for this slot first.")
             return
         dur = get_media_duration(s.path)
         if dur > s.start:
@@ -484,7 +604,7 @@ class Top5MomentStudio:
             self._refresh_slots_table()
             self._load_slot_to_editor(self.selected_idx)
 
-    def reset_rank_order(self):
+    def reset_countdown_order(self):
         self.slots.sort(key=lambda x: x.rank, reverse=True)
         self.selected_idx = 0
         self._refresh_slots_table()
@@ -492,7 +612,7 @@ class Top5MomentStudio:
 
     def choose_output(self):
         p = filedialog.asksaveasfilename(
-            title="Save Top 5 Video",
+            title="Save Combined Video",
             defaultextension=".mp4",
             filetypes=[("MP4 Video", "*.mp4")],
         )
@@ -501,13 +621,15 @@ class Top5MomentStudio:
 
     def save_template(self):
         p = filedialog.asksaveasfilename(
-            title="Save Top 5 Template",
+            title="Save Clip Template",
             defaultextension=".json",
             filetypes=[("JSON Template", "*.json")],
         )
         if not p:
             return
         data = {
+            "clip_count": len(self.slots),
+            "prefix": self.prefix_var.get().strip(),
             "topic": self.topic_var.get().strip(),
             "ratio": self.ratio_var.get(),
             "overlay": self.overlay_var.get(),
@@ -519,13 +641,15 @@ class Top5MomentStudio:
 
     def load_template(self):
         p = filedialog.askopenfilename(
-            title="Load Top 5 Template",
+            title="Load Clip Template",
             filetypes=[("JSON Template", "*.json"), ("All Files", "*.*")],
         )
         if not p:
             return
         try:
             data = json.loads(Path(p).read_text(encoding="utf-8"))
+            if "prefix" in data:
+                self.prefix_var.set(data["prefix"])
             if "topic" in data:
                 self.topic_var.set(data["topic"])
             if "ratio" in data:
@@ -534,10 +658,13 @@ class Top5MomentStudio:
                 self.overlay_var.set(data["overlay"])
             if "output" in data:
                 self.out_var.set(data["output"])
-            loaded_slots = [Top5Slot.from_dict(d) for d in data.get("slots", [])]
+            loaded_slots = [ClipSlot.from_dict(d) for d in data.get("slots", [])]
             if loaded_slots:
                 self.slots = loaded_slots
+                self.clip_count = len(loaded_slots)
+                self.count_var.set(str(self.clip_count))
             self.selected_idx = 0
+            self._update_order_header()
             self._update_preview_banner()
             self._refresh_slots_table()
             self._load_slot_to_editor(0)
@@ -550,11 +677,11 @@ class Top5MomentStudio:
             return
         active_slots = [s for s in self.slots if s.path and os.path.exists(s.path)]
         if not active_slots:
-            messagebox.showwarning("No Videos", "Assign a valid video file to at least one rank slot.")
+            messagebox.showwarning("No Videos", "Assign a valid video file to at least one clip slot.")
             return
         for s in active_slots:
             if s.end <= s.start:
-                messagebox.showerror("Invalid Range", f"Rank #{s.rank} end time must be greater than start time.")
+                messagebox.showerror("Invalid Range", f"Slot #{s.rank} end time must be greater than start time.")
                 return
         out_file = Path(self.out_var.get().strip())
         out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -562,8 +689,8 @@ class Top5MomentStudio:
         self.progress.start(10)
         threading.Thread(target=self._run_export, args=(active_slots, out_file), daemon=True).start()
 
-    def _run_export(self, active_slots: list[Top5Slot], out_file: Path):
-        temp_dir = out_file.parent / "_top5_temp"
+    def _run_export(self, active_slots: list[ClipSlot], out_file: Path):
+        temp_dir = out_file.parent / "_combiner_temp"
         temp_dir.mkdir(exist_ok=True)
         part_files: list[Path] = []
         full_title = self._get_full_title()
@@ -694,5 +821,5 @@ class Top5MomentStudio:
 
 if __name__ == "__main__":
     root = tk.Tk()
-    app = Top5MomentStudio(root)
+    app = VideoCombinerStudio(root)
     root.mainloop()
