@@ -1,4 +1,4 @@
-# Top 5 Moment Shorts Studio
+# Top 5 (up to 20) Moment Shorts Studio
 
 A lightweight Python desktop utility for creating `Top 5 <topic> moment` compilation videos and Shorts using `tkinter` and `FFmpeg`.
 
