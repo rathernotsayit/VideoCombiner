@@ -1,10 +1,18 @@
 import os
+import sys
 import json
 import subprocess
 import threading
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+
+try:
+    import yt_dlp
+    YTDLP_OK = True
+except ImportError:
+    yt_dlp = None
+    YTDLP_OK = False
 
 
 DEFAULT_CAPTIONS = {
@@ -150,9 +158,11 @@ class VideoCombinerStudio:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Countdown & Multi-Clip Shorts Studio")
-        self.root.geometry("1060x740")
-        self.root.minsize(900, 630)
+        self.root.geometry("1080x780")
+        self.root.minsize(920, 660)
         self.ffmpeg_ok = check_ffmpeg()
+        self.ytdlp_ok = YTDLP_OK
+        self._installing_ytdlp = False
         self.font_path = find_default_font()
         self.clip_count: int = 5
         self.slots: list[ClipSlot] = self._build_default_slots(self.clip_count)
@@ -166,9 +176,69 @@ class VideoCombinerStudio:
                 "FFmpeg Not Found",
                 "FFmpeg or FFprobe was not found in PATH. Video export requires FFmpeg.",
             )
+        if not self.ytdlp_ok:
+            self.auto_install_ytdlp(silent=True)
+
+    def _refresh_ytdlp_badge(self):
+        if self.ytdlp_ok:
+            self.yt_status_lbl.config(text="yt-dlp: Ready", fg="#34D399")
+        elif self._installing_ytdlp:
+            self.yt_status_lbl.config(text="yt-dlp: Installing...", fg="#60A5FA")
+        else:
+            self.yt_status_lbl.config(text="yt-dlp: Missing", fg="#FBBF24")
+
+    def auto_install_ytdlp(self, silent: bool = False, on_complete=None):
+        global yt_dlp, YTDLP_OK
+        if self.ytdlp_ok:
+            if on_complete:
+                on_complete(True, "")
+            return
+        if self._installing_ytdlp:
+            return
+
+        self._installing_ytdlp = True
+        self._refresh_ytdlp_badge()
+        self.dl_add_btn.config(state="disabled")
+        self.progress.start(10)
+
+        def _worker():
+            global yt_dlp, YTDLP_OK
+            try:
+                subprocess.run(
+                    [sys.executable, "-m", "pip", "install", "-U", "yt-dlp"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    check=True,
+                )
+                import importlib
+                yt_dlp = importlib.import_module("yt_dlp")
+                YTDLP_OK = True
+                ok, err = True, ""
+            except Exception as e:
+                YTDLP_OK = False
+                ok, err = False, str(e)
+
+            def _finish():
+                self._installing_ytdlp = False
+                self.ytdlp_ok = YTDLP_OK
+                self.progress.stop()
+                self.dl_add_btn.config(state="normal")
+                self._refresh_ytdlp_badge()
+                if ok:
+                    if not silent:
+                        messagebox.showinfo("yt-dlp Installed", "yt-dlp has been installed automatically.")
+                else:
+                    if not silent:
+                        messagebox.showerror("Install Failed", f"Failed to install yt-dlp:\n{err}")
+                if on_complete:
+                    on_complete(ok, err)
+
+            self.root.after(0, _finish)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _build_default_slots(self, count: int) -> list[ClipSlot]:
-        # Countdown order (#N -> #1) so the final clip lands on #1
         ranks = list(range(count, 0, -1))
         result: list[ClipSlot] = []
         for r in ranks:
@@ -231,6 +301,7 @@ class VideoCombinerStudio:
         top_bar = ttk.Frame(self.root, padding=(16, 12, 16, 6))
         top_bar.pack(fill="x")
         ttk.Label(top_bar, text="Countdown & Multi-Clip Shorts Studio", style="Header.TLabel").pack(side="left")
+
         status_text = "FFmpeg: Ready" if self.ffmpeg_ok else "FFmpeg: Missing"
         status_color = "#34D399" if self.ffmpeg_ok else "#F87171"
         tk.Label(
@@ -240,6 +311,17 @@ class VideoCombinerStudio:
             fg=status_color,
             font=("Segoe UI", 9, "bold"),
         ).pack(side="right", padx=6)
+
+        yt_text = "yt-dlp: Ready" if self.ytdlp_ok else "yt-dlp: Missing"
+        yt_color = "#34D399" if self.ytdlp_ok else "#FBBF24"
+        self.yt_status_lbl = tk.Label(
+            top_bar,
+            text=yt_text,
+            bg="#14131A",
+            fg=yt_color,
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.yt_status_lbl.pack(side="right", padx=6)
 
         tpl_bar = ttk.Frame(self.root, style="Panel.TFrame", padding=(14, 10))
         tpl_bar.pack(fill="x", padx=16, pady=(2, 8))
@@ -331,6 +413,31 @@ class VideoCombinerStudio:
 
         right_panel = ttk.Frame(pane, style="Panel.TFrame", padding=12)
         pane.add(right_panel, weight=2)
+
+        url_box = ttk.Labelframe(right_panel, text="Download Video from URL (X / Twitter)", padding=10)
+        url_box.pack(fill="x", pady=(0, 10))
+        ug = ttk.Frame(url_box, style="Panel.TFrame")
+        ug.pack(fill="x")
+        ttk.Label(ug, text="Video URL:", style="Panel.TLabel").grid(row=0, column=0, sticky="w", pady=2)
+        self.url_var = tk.StringVar(value="")
+        url_entry = ttk.Entry(ug, textvariable=self.url_var)
+        url_entry.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(6, 0), pady=2)
+        url_entry.bind("<Return>", lambda _e: self.download_and_add_url())
+
+        ttk.Label(ug, text="Cookie:", style="Panel.TLabel").grid(row=1, column=0, sticky="w", pady=(6, 2))
+        self.cookie_var = tk.StringVar(value="")
+        ttk.Combobox(
+            ug,
+            textvariable=self.cookie_var,
+            state="readonly",
+            values=["", "chrome", "edge", "firefox"],
+            width=10,
+        ).grid(row=1, column=1, sticky="w", padx=(6, 6), pady=(6, 2))
+
+        self.dl_add_btn = ttk.Button(ug, text="Download & Add", command=self.download_and_add_url)
+        self.dl_add_btn.grid(row=1, column=2, sticky="e", pady=(6, 2))
+        ug.columnconfigure(1, weight=1)
+
         slot_box = ttk.Labelframe(right_panel, text="Selected Clip Slot", padding=10)
         slot_box.pack(fill="x", pady=(0, 10))
         self.slot_header_var = tk.StringVar(value="Slot #5")
@@ -345,6 +452,7 @@ class VideoCombinerStudio:
         file_row.pack(fill="x", pady=(0, 8))
         ttk.Button(file_row, text="Select Video", command=self.pick_slot_video).pack(side="left", padx=(0, 6))
         ttk.Button(file_row, text="Clear Video", command=self.clear_slot_video).pack(side="left")
+
         g = ttk.Frame(slot_box, style="Panel.TFrame")
         g.pack(fill="x")
         ttk.Label(g, text="Start (s / MM:SS):", style="Panel.TLabel").grid(row=0, column=0, sticky="w", pady=3)
@@ -426,6 +534,111 @@ class VideoCombinerStudio:
             f"Configured: {filled}/{len(self.slots)} clips | Total duration: {format_seconds(total_sec)} ({total_sec:.2f}s)"
         )
 
+    def _pick_target_slot_for_new_video(self) -> int:
+        if 0 <= self.selected_idx < len(self.slots) and not self.slots[self.selected_idx].path:
+            return self.selected_idx
+        for idx in range(self.selected_idx + 1, len(self.slots)):
+            if not self.slots[idx].path:
+                return idx
+        for idx in range(0, len(self.slots)):
+            if not self.slots[idx].path:
+                return idx
+        next_rank = max((s.rank for s in self.slots), default=0) + 1
+        new_slot = ClipSlot(next_rank, "", 0.0, 6.0, default_caption_for_rank(next_rank))
+        self.slots.append(new_slot)
+        self.clip_count = len(self.slots)
+        self.count_var.set(str(self.clip_count))
+        self._update_order_header()
+        self._update_preview_banner()
+        return len(self.slots) - 1
+
+    def _assign_video_to_slot(self, slot_idx: int, path: str, select_slot: bool = True):
+        s = self.slots[slot_idx]
+        s.path = path
+        dur = get_media_duration(path)
+        s.start = 0.0
+        if dur > 0:
+            s.end = round(min(dur, s.end if s.end > 0 else 6.0), 2)
+            if s.end <= s.start:
+                s.end = round(min(dur, 6.0), 2)
+        if select_slot:
+            self.selected_idx = slot_idx
+        self._refresh_slots_table()
+        if select_slot:
+            self._load_slot_to_editor(slot_idx)
+
+    def download_and_add_url(self):
+        url = self.url_var.get().strip()
+        if not url:
+            messagebox.showwarning("Missing URL", "Enter a video URL first.")
+            return
+
+        if not self.ytdlp_ok:
+            self.auto_install_ytdlp(
+                silent=False,
+                on_complete=lambda ok, _err: self._begin_url_download(url) if ok else None,
+            )
+            return
+
+        self._begin_url_download(url)
+
+    def _begin_url_download(self, url: str):
+        browser = self.cookie_var.get().strip().lower()
+        dl_dir = Path(self.out_var.get().strip()).parent / "x_downloads"
+        dl_dir.mkdir(parents=True, exist_ok=True)
+
+        self.dl_add_btn.config(state="disabled")
+        self.export_btn.config(state="disabled")
+        self.progress.start(10)
+        threading.Thread(
+            target=self._run_url_download,
+            args=(url, dl_dir, browser),
+            daemon=True,
+        ).start()
+
+    def _run_url_download(self, url: str, dl_dir: Path, browser: str):
+        ydl_opts = {
+            "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+            "outtmpl": str(dl_dir / "%(uploader)s_%(id)s.%(ext)s"),
+            "merge_output_format": "mp4",
+            "noplaylist": True,
+            "quiet": True,
+            "no_warnings": True,
+        }
+        if browser:
+            ydl_opts["cookiesfrombrowser"] = (browser,)
+
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                downloaded_file = ydl.prepare_filename(info)
+                p = Path(downloaded_file)
+                if not p.exists():
+                    mp4_candidate = p.with_suffix(".mp4")
+                    if mp4_candidate.exists():
+                        p = mp4_candidate
+                if not p.exists():
+                    raise FileNotFoundError("Downloaded file could not be located.")
+
+            self.root.after(0, lambda: self._on_url_download_done(True, str(p)))
+        except Exception as e:
+            self.root.after(0, lambda: self._on_url_download_done(False, str(e)))
+
+    def _on_url_download_done(self, ok: bool, result_or_err: str):
+        self.progress.stop()
+        self.dl_add_btn.config(state="normal")
+        self.export_btn.config(state="normal")
+        if ok:
+            target_idx = self._pick_target_slot_for_new_video()
+            self._assign_video_to_slot(target_idx, result_or_err, select_slot=True)
+            self.url_var.set("")
+            messagebox.showinfo(
+                "Added to List",
+                f"Downloaded and added to Slot #{self.slots[target_idx].rank}:\n{result_or_err}",
+            )
+        else:
+            messagebox.showerror("Download Failed", f"Could not download video:\n{result_or_err}")
+
     def on_clip_count_change(self):
         raw = self.count_var.get().strip()
         try:
@@ -447,10 +660,8 @@ class VideoCombinerStudio:
             return
 
         if new_count < current_len:
-            # Keep the highest-priority / lowest-rank slots if shrinking, or trim from the top of the list
             self.slots = self.slots[current_len - new_count :]
         else:
-            # Prepend higher countdown slots (#(current_len+1) ... #new_count)
             extra_slots: list[ClipSlot] = []
             for r in range(new_count, current_len, -1):
                 extra_slots.append(ClipSlot(r, "", 0.0, 6.0, default_caption_for_rank(r)))
@@ -514,16 +725,7 @@ class VideoCombinerStudio:
         )
         if not path:
             return
-        s = self.slots[self.selected_idx]
-        s.path = path
-        dur = get_media_duration(path)
-        s.start = 0.0
-        if dur > 0:
-            s.end = round(min(dur, s.end if s.end > 0 else 6.0), 2)
-            if s.end <= s.start:
-                s.end = round(min(dur, 6.0), 2)
-        self._refresh_slots_table()
-        self._load_slot_to_editor(self.selected_idx)
+        self._assign_video_to_slot(self.selected_idx, path)
 
     def batch_add_videos(self):
         paths = filedialog.askopenfilenames(
@@ -686,6 +888,7 @@ class VideoCombinerStudio:
         out_file = Path(self.out_var.get().strip())
         out_file.parent.mkdir(parents=True, exist_ok=True)
         self.export_btn.config(state="disabled")
+        self.dl_add_btn.config(state="disabled")
         self.progress.start(10)
         threading.Thread(target=self._run_export, args=(active_slots, out_file), daemon=True).start()
 
@@ -813,6 +1016,7 @@ class VideoCombinerStudio:
     def _on_done(self, ok: bool, msg: str):
         self.progress.stop()
         self.export_btn.config(state="normal")
+        self.dl_add_btn.config(state="normal")
         if ok:
             messagebox.showinfo("Done", msg)
         else:
