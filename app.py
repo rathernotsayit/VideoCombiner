@@ -1,11 +1,12 @@
 import os
 import sys
 import json
+import re
 import subprocess
 import threading
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, scrolledtext
 
 try:
     import yt_dlp
@@ -122,6 +123,27 @@ def default_caption_for_rank(rank: int) -> str:
     return f"Highlight #{rank}"
 
 
+def extract_urls_from_text(text: str) -> list[str]:
+    """Extract and clean URLs from multi-line text.
+    Accepts one URL per line, or space/comma separated.
+    """
+    # Find all http/https URLs
+    url_pattern = re.compile(
+        r"https?://[^\s<>\"']+",
+        re.IGNORECASE,
+    )
+    found = url_pattern.findall(text)
+    cleaned = []
+    seen = set()
+    for u in found:
+        # Remove trailing punctuation that often sticks to URLs
+        u = u.rstrip(".,;:!?)\"'")
+        if u and u not in seen:
+            seen.add(u)
+            cleaned.append(u)
+    return cleaned
+
+
 class ClipSlot:
     def __init__(self, rank: int, path: str = "", start: float = 0.0, end: float = 6.0, caption: str = ""):
         self.rank = int(rank)
@@ -157,12 +179,13 @@ class ClipSlot:
 class VideoCombinerStudio:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("Countdown & Multi-Clip Shorts Studio")
-        self.root.geometry("1080x780")
-        self.root.minsize(920, 660)
+        self.root.title("Countdown & Multi-Clip Shorts Studio (Batch URL)")
+        self.root.geometry("1180x860")
+        self.root.minsize(980, 720)
         self.ffmpeg_ok = check_ffmpeg()
         self.ytdlp_ok = YTDLP_OK
         self._installing_ytdlp = False
+        self._downloading = False
         self.font_path = find_default_font()
         self.clip_count: int = 5
         self.slots: list[ClipSlot] = self._build_default_slots(self.clip_count)
@@ -198,7 +221,7 @@ class VideoCombinerStudio:
 
         self._installing_ytdlp = True
         self._refresh_ytdlp_badge()
-        self.dl_add_btn.config(state="disabled")
+        self.dl_all_btn.config(state="disabled")
         self.progress.start(10)
 
         def _worker():
@@ -223,7 +246,7 @@ class VideoCombinerStudio:
                 self._installing_ytdlp = False
                 self.ytdlp_ok = YTDLP_OK
                 self.progress.stop()
-                self.dl_add_btn.config(state="normal")
+                self.dl_all_btn.config(state="normal")
                 self._refresh_ytdlp_badge()
                 if ok:
                     if not silent:
@@ -353,7 +376,7 @@ class VideoCombinerStudio:
             side="left", padx=(0, 6)
         )
 
-        self.topic_var = tk.StringVar(value="highlights")
+        self.topic_var = tk.StringVar(value="animal rescue")
         topic_entry = ttk.Entry(tpl_bar, textvariable=self.topic_var, width=18)
         topic_entry.pack(side="left", padx=(0, 6))
         topic_entry.bind("<KeyRelease>", lambda _e: self._update_preview_banner())
@@ -414,30 +437,76 @@ class VideoCombinerStudio:
         right_panel = ttk.Frame(pane, style="Panel.TFrame", padding=12)
         pane.add(right_panel, weight=2)
 
-        url_box = ttk.Labelframe(right_panel, text="Download Video from URL (X / Twitter)", padding=10)
-        url_box.pack(fill="x", pady=(0, 10))
+        # ========== NEW: Multi-URL Text Box ==========
+        url_box = ttk.Labelframe(right_panel, text="Batch Download URLs (X / Twitter / YouTube – Auto Detect)", padding=10)
+        url_box.pack(fill="both", expand=False, pady=(0, 10))
+
+        tip = ttk.Label(
+            url_box,
+            text="Paste one or more video URLs below (one per line or separated by space/comma).\n"
+                 "Supports X/Twitter + YouTube. Program auto-detects platform — no selection needed.",
+            style="Muted.TLabel",
+            wraplength=340,
+        )
+        tip.pack(anchor="w", pady=(0, 6))
+
+        # ScrolledText as the "rich text box"
+        self.url_text = scrolledtext.ScrolledText(
+            url_box,
+            height=6,
+            width=42,
+            wrap=tk.WORD,
+            font=("Consolas", 9),
+            bg="#2A2738",
+            fg="#F3EFFA",
+            insertbackground="#F3EFFA",
+            selectbackground="#5B21B6",
+            relief="flat",
+            borderwidth=4,
+        )
+        self.url_text.pack(fill="both", expand=True, pady=(0, 6))
+
+        # Cookie + buttons row
         ug = ttk.Frame(url_box, style="Panel.TFrame")
         ug.pack(fill="x")
-        ttk.Label(ug, text="Video URL:", style="Panel.TLabel").grid(row=0, column=0, sticky="w", pady=2)
-        self.url_var = tk.StringVar(value="")
-        url_entry = ttk.Entry(ug, textvariable=self.url_var)
-        url_entry.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(6, 0), pady=2)
-        url_entry.bind("<Return>", lambda _e: self.download_and_add_url())
 
-        ttk.Label(ug, text="Cookie:", style="Panel.TLabel").grid(row=1, column=0, sticky="w", pady=(6, 2))
+        ttk.Label(ug, text="Cookie:", style="Panel.TLabel").pack(side="left")
         self.cookie_var = tk.StringVar(value="")
         ttk.Combobox(
             ug,
             textvariable=self.cookie_var,
             state="readonly",
             values=["", "chrome", "edge", "firefox"],
-            width=10,
-        ).grid(row=1, column=1, sticky="w", padx=(6, 6), pady=(6, 2))
+            width=9,
+        ).pack(side="left", padx=(4, 8))
 
-        self.dl_add_btn = ttk.Button(ug, text="Download & Add", command=self.download_and_add_url)
-        self.dl_add_btn.grid(row=1, column=2, sticky="e", pady=(6, 2))
-        ug.columnconfigure(1, weight=1)
+        self.dl_all_btn = ttk.Button(ug, text="Download All URLs", style="Accent.TButton", command=self.download_all_urls)
+        self.dl_all_btn.pack(side="left", padx=(0, 6))
 
+        ttk.Button(ug, text="Clear URLs", command=self.clear_url_text).pack(side="left")
+
+        # Status area
+        status_frame = ttk.Frame(url_box, style="Panel.TFrame")
+        status_frame.pack(fill="x", pady=(8, 0))
+
+        self.dl_status_var = tk.StringVar(value="Ready. Paste URLs and click Download All.")
+        self.dl_status_lbl = ttk.Label(
+            status_frame,
+            textvariable=self.dl_status_var,
+            style="Muted.TLabel",
+            wraplength=340,
+        )
+        self.dl_status_lbl.pack(anchor="w")
+
+        self.dl_detail_var = tk.StringVar(value="")
+        ttk.Label(
+            status_frame,
+            textvariable=self.dl_detail_var,
+            style="Muted.TLabel",
+            wraplength=340,
+        ).pack(anchor="w", pady=(2, 0))
+
+        # ========== Selected Clip Slot ==========
         slot_box = ttk.Labelframe(right_panel, text="Selected Clip Slot", padding=10)
         slot_box.pack(fill="x", pady=(0, 10))
         self.slot_header_var = tk.StringVar(value="Slot #5")
@@ -472,6 +541,7 @@ class VideoCombinerStudio:
         )
         ttk.Button(act_row, text="Set End", command=self.set_end_to_duration).pack(side="left")
 
+        # ========== Export Settings ==========
         exp_box = ttk.Labelframe(right_panel, text="Export Settings", padding=10)
         exp_box.pack(fill="x", pady=(0, 10))
         eg = ttk.Frame(exp_box, style="Panel.TFrame")
@@ -514,6 +584,153 @@ class VideoCombinerStudio:
         self._update_summary()
         ttk.Label(bottom, textvariable=self.summary_var, font=("Segoe UI", 10, "bold")).pack(side="left")
 
+    # ---------- URL helpers ----------
+    def clear_url_text(self):
+        self.url_text.delete("1.0", tk.END)
+        self.dl_status_var.set("Ready. Paste URLs and click Download All.")
+        self.dl_detail_var.set("")
+
+    def download_all_urls(self):
+        if self._downloading:
+            messagebox.showinfo("Busy", "A download batch is already running.")
+            return
+
+        raw = self.url_text.get("1.0", tk.END)
+        urls = extract_urls_from_text(raw)
+        if not urls:
+            messagebox.showwarning("No URLs", "No valid http/https URLs found in the text box.")
+            return
+
+        if not self.ytdlp_ok:
+            self.auto_install_ytdlp(
+                silent=False,
+                on_complete=lambda ok, _err: self._start_batch_download(urls) if ok else None,
+            )
+            return
+
+        self._start_batch_download(urls)
+
+    def _start_batch_download(self, urls: list[str]):
+        self._downloading = True
+        self.dl_all_btn.config(state="disabled")
+        self.export_btn.config(state="disabled")
+        self.progress.start(10)
+
+        total = len(urls)
+        self.dl_status_var.set(f"Starting batch: {total} URL(s)...")
+        self.dl_detail_var.set("")
+
+        browser = self.cookie_var.get().strip().lower()
+        dl_dir = Path(self.out_var.get().strip()).parent / "x_downloads"
+        dl_dir.mkdir(parents=True, exist_ok=True)
+
+        threading.Thread(
+            target=self._run_batch_download,
+            args=(urls, dl_dir, browser),
+            daemon=True,
+        ).start()
+
+    def _detect_platform(self, url: str) -> str:
+        """Simple platform detection for status display."""
+        u = url.lower()
+        if "youtube.com" in u or "youtu.be" in u:
+            return "YouTube"
+        if "twitter.com" in u or "x.com" in u:
+            return "X/Twitter"
+        return "Video"
+
+    def _run_batch_download(self, urls: list[str], dl_dir: Path, browser: str):
+        success_files: list[str] = []
+        failed: list[tuple[str, str]] = []
+        total = len(urls)
+
+        for i, url in enumerate(urls, start=1):
+            platform = self._detect_platform(url)
+            self.root.after(
+                0,
+                lambda i=i, total=total, url=url, platform=platform: self._update_dl_status(
+                    f"Downloading {i}/{total} ({platform})...",
+                    f"Current: {url[:80]}{'...' if len(url) > 80 else ''}",
+                ),
+            )
+
+            # yt-dlp automatically detects YouTube / X / many other sites.
+            # Format string works well for both YouTube and X videos.
+            ydl_opts = {
+                "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+                "outtmpl": str(dl_dir / "%(uploader)s_%(id)s.%(ext)s"),
+                "merge_output_format": "mp4",
+                "noplaylist": True,          # only download the single video, not whole playlist
+                "quiet": True,
+                "no_warnings": True,
+                "retries": 3,
+                "fragment_retries": 3,
+            }
+            if browser:
+                ydl_opts["cookiesfrombrowser"] = (browser,)
+
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                    downloaded_file = ydl.prepare_filename(info)
+                    p = Path(downloaded_file)
+                    if not p.exists():
+                        # yt-dlp sometimes changes extension after merge
+                        mp4_candidate = p.with_suffix(".mp4")
+                        if mp4_candidate.exists():
+                            p = mp4_candidate
+                    if not p.exists():
+                        raise FileNotFoundError("Downloaded file could not be located.")
+                    success_files.append(str(p))
+            except Exception as e:
+                failed.append((url, str(e)[:150]))
+
+        # Finished — assign successful files to slots and update UI
+        self.root.after(0, lambda: self._on_batch_done(success_files, failed, total))
+
+    def _update_dl_status(self, main: str, detail: str = ""):
+        self.dl_status_var.set(main)
+        self.dl_detail_var.set(detail)
+
+    def _on_batch_done(self, success_files: list[str], failed: list[tuple[str, str]], total: int):
+        self._downloading = False
+        self.progress.stop()
+        self.dl_all_btn.config(state="normal")
+        self.export_btn.config(state="normal")
+
+        # Auto-assign downloaded videos into empty slots (or append)
+        for path in success_files:
+            target_idx = self._pick_target_slot_for_new_video()
+            self._assign_video_to_slot(target_idx, path, select_slot=False)
+
+        self._refresh_slots_table()
+        if self.slots:
+            self._load_slot_to_editor(min(self.selected_idx, len(self.slots) - 1))
+
+        ok_count = len(success_files)
+        fail_count = len(failed)
+        self.dl_status_var.set(f"Batch finished: {ok_count} success, {fail_count} failed (total {total})")
+        if failed:
+            fail_preview = "\n".join(f"• {u[:60]}... → {err}" for u, err in failed[:3])
+            if len(failed) > 3:
+                fail_preview += f"\n... and {len(failed) - 3} more"
+            self.dl_detail_var.set(fail_preview)
+            messagebox.showwarning(
+                "Batch Complete (with errors)",
+                f"Downloaded {ok_count}/{total} videos (YouTube + X auto-detected).\n\n"
+                f"Failed ({fail_count}):\n" + "\n".join(
+                    f"{u[:50]}... → {err}" for u, err in failed[:5]
+                ),
+            )
+        else:
+            self.dl_detail_var.set("All videos added to clip slots.")
+            messagebox.showinfo(
+                "Batch Complete",
+                f"Successfully downloaded {ok_count} video(s)\n"
+                f"(YouTube & X/Twitter auto-detected) and added them to slots.",
+            )
+
+    # ---------- rest of original methods (kept) ----------
     def _get_full_title(self) -> str:
         prefix = self.prefix_var.get().strip() or "Top"
         topic = self.topic_var.get().strip() or "highlights"
@@ -566,78 +783,6 @@ class VideoCombinerStudio:
         self._refresh_slots_table()
         if select_slot:
             self._load_slot_to_editor(slot_idx)
-
-    def download_and_add_url(self):
-        url = self.url_var.get().strip()
-        if not url:
-            messagebox.showwarning("Missing URL", "Enter a video URL first.")
-            return
-
-        if not self.ytdlp_ok:
-            self.auto_install_ytdlp(
-                silent=False,
-                on_complete=lambda ok, _err: self._begin_url_download(url) if ok else None,
-            )
-            return
-
-        self._begin_url_download(url)
-
-    def _begin_url_download(self, url: str):
-        browser = self.cookie_var.get().strip().lower()
-        dl_dir = Path(self.out_var.get().strip()).parent / "x_downloads"
-        dl_dir.mkdir(parents=True, exist_ok=True)
-
-        self.dl_add_btn.config(state="disabled")
-        self.export_btn.config(state="disabled")
-        self.progress.start(10)
-        threading.Thread(
-            target=self._run_url_download,
-            args=(url, dl_dir, browser),
-            daemon=True,
-        ).start()
-
-    def _run_url_download(self, url: str, dl_dir: Path, browser: str):
-        ydl_opts = {
-            "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
-            "outtmpl": str(dl_dir / "%(uploader)s_%(id)s.%(ext)s"),
-            "merge_output_format": "mp4",
-            "noplaylist": True,
-            "quiet": True,
-            "no_warnings": True,
-        }
-        if browser:
-            ydl_opts["cookiesfrombrowser"] = (browser,)
-
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                downloaded_file = ydl.prepare_filename(info)
-                p = Path(downloaded_file)
-                if not p.exists():
-                    mp4_candidate = p.with_suffix(".mp4")
-                    if mp4_candidate.exists():
-                        p = mp4_candidate
-                if not p.exists():
-                    raise FileNotFoundError("Downloaded file could not be located.")
-
-            self.root.after(0, lambda: self._on_url_download_done(True, str(p)))
-        except Exception as e:
-            self.root.after(0, lambda: self._on_url_download_done(False, str(e)))
-
-    def _on_url_download_done(self, ok: bool, result_or_err: str):
-        self.progress.stop()
-        self.dl_add_btn.config(state="normal")
-        self.export_btn.config(state="normal")
-        if ok:
-            target_idx = self._pick_target_slot_for_new_video()
-            self._assign_video_to_slot(target_idx, result_or_err, select_slot=True)
-            self.url_var.set("")
-            messagebox.showinfo(
-                "Added to List",
-                f"Downloaded and added to Slot #{self.slots[target_idx].rank}:\n{result_or_err}",
-            )
-        else:
-            messagebox.showerror("Download Failed", f"Could not download video:\n{result_or_err}")
 
     def on_clip_count_change(self):
         raw = self.count_var.get().strip()
@@ -729,7 +874,7 @@ class VideoCombinerStudio:
 
     def batch_add_videos(self):
         paths = filedialog.askopenfilenames(
-            title="Select Multiple Videos to Fill Slots",
+            title="Select Multiple Videos to FillSlots",
             filetypes=[("Video Files", "*.mp4 *.mov *.mkv *.webm *.avi"), ("All Files", "*.*")],
         )
         if not paths:
@@ -888,7 +1033,7 @@ class VideoCombinerStudio:
         out_file = Path(self.out_var.get().strip())
         out_file.parent.mkdir(parents=True, exist_ok=True)
         self.export_btn.config(state="disabled")
-        self.dl_add_btn.config(state="disabled")
+        self.dl_all_btn.config(state="disabled")
         self.progress.start(10)
         threading.Thread(target=self._run_export, args=(active_slots, out_file), daemon=True).start()
 
@@ -1016,7 +1161,7 @@ class VideoCombinerStudio:
     def _on_done(self, ok: bool, msg: str):
         self.progress.stop()
         self.export_btn.config(state="normal")
-        self.dl_add_btn.config(state="normal")
+        self.dl_all_btn.config(state="normal")
         if ok:
             messagebox.showinfo("Done", msg)
         else:
