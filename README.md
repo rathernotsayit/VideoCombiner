@@ -1,22 +1,42 @@
-# Top 5 (up to 20) Moment Shorts Studio
+# VideoCombiner
 
-A lightweight Python desktop utility for creating `Top 5 <topic> moment` compilation videos and Shorts using `tkinter` and `FFmpeg`.
+A lightweight desktop utility and browser workspace for creating `Top 5 <topic> moment` compilation videos and Shorts.
 
-## Features
+## Web version
 
-- Configurable `Top 5 <topic> moment` title template with live preview
-- Rank slot ordering (`#5` to `#1` by default, with move up/down and reset controls)
-- Per-slot start/end timing (supports seconds like `4.5` or `MM:SS`), source duration lookup, and captions
-- `9:16` Shorts (`1080x1920`) and `16:9` (`1920x1080`) export modes with optional title/rank overlays
-- Save and load reusable `.json` templates
+The new Vite-powered browser version lives in `src/`. It provides:
 
-## Requirements
+- Countdown storyboard with 1–20 clip slots
+- Local video drag-and-drop and per-slot file selection
+- Start/end time and caption editing
+- Move up/down and reset countdown ordering
+- 9:16 Shorts / 16:9 Landscape output settings
+- Title and rank overlay settings
+- Batch URL intake queue for YouTube/X/Twitter links
+- JSON template import/export and project manifest download
 
-- Python 3.10+ (`tkinter` included in standard Python installers on Windows/macOS)
-- `FFmpeg` (`ffmpeg` and `ffprobe`) available in system `PATH`
+The browser version is intentionally local-first: local media is never uploaded by the UI. Browser security prevents direct YouTube/X downloading and FFmpeg rendering without a server-side connector, so the URL queue and export button preserve the project plan for a later `yt-dlp`/FFmpeg backend.
 
-## Run
+### Run the Web version
+
+```bash
+npm install
+npm run dev
+```
+
+Then open the local URL printed by Vite. For a production build:
+
+```bash
+npm run build
+npm run preview
+```
+
+## Desktop version
+
+The original Tkinter application remains available:
 
 ```bash
 python app.py
 ```
+
+It requires Python 3.10+, FFmpeg/FFprobe, and optionally `yt-dlp` for URL downloads.
