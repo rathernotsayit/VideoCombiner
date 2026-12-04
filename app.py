@@ -76,6 +76,26 @@ def get_media_duration(file_path: str) -> float:
         return 0.0
 
 
+def has_audio_stream(file_path: str) -> bool:
+    try:
+        cmd = [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            file_path,
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        return bool(res.stdout.strip())
+    except Exception:
+        return False
+
+
 def find_default_font() -> str | None:
     candidates = [
         r"C:\Windows\Fonts\arialbd.ttf",
@@ -127,7 +147,6 @@ def extract_urls_from_text(text: str) -> list[str]:
     """Extract and clean URLs from multi-line text.
     Accepts one URL per line, or space/comma separated.
     """
-    # Find all http/https URLs
     url_pattern = re.compile(
         r"https?://[^\s<>\"']+",
         re.IGNORECASE,
@@ -136,21 +155,45 @@ def extract_urls_from_text(text: str) -> list[str]:
     cleaned = []
     seen = set()
     for u in found:
-        # Remove trailing punctuation that often sticks to URLs
-        u = u.rstrip(".,;:!?)\"'")
+        u = u.rstrip('.,;:!?)"\'')
         if u and u not in seen:
             seen.add(u)
             cleaned.append(u)
     return cleaned
 
 
+def extract_x_username(url: str, info: dict | None = None) -> str:
+    """Extract @username from x.com/username/ or twitter.com/username/ URL,
+    falling back to yt-dlp metadata if needed.
+    """
+    m = re.search(r"https?://(?:www\.)?(?:x|twitter)\.com/([^/?#]+)", url, re.IGNORECASE)
+    if m:
+        handle = m.group(1).strip()
+        if handle.lower() not in {"i", "home", "explore", "notifications", "messages", "search", "settings", "compose"}:
+            return f"@{handle.lstrip('@')}"
+    if info and ("x.com" in url.lower() or "twitter.com" in url.lower()):
+        uid = (info.get("uploader_id") or info.get("channel_id") or "").strip()
+        if uid:
+            return f"@{uid.lstrip('@')}"
+    return ""
+
+
 class ClipSlot:
-    def __init__(self, rank: int, path: str = "", start: float = 0.0, end: float = 6.0, caption: str = ""):
+    def __init__(
+        self,
+        rank: int,
+        path: str = "",
+        start: float = 0.0,
+        end: float = 6.0,
+        caption: str = "",
+        username: str = "",
+    ):
         self.rank = int(rank)
         self.path = path
         self.start = max(0.0, float(start))
         self.end = max(self.start + 0.2, float(end))
         self.caption = caption.strip()
+        self.username = username.strip()
 
     @property
     def duration(self) -> float:
@@ -163,6 +206,7 @@ class ClipSlot:
             "start": self.start,
             "end": self.end,
             "caption": self.caption,
+            "username": self.username,
         }
 
     @classmethod
@@ -173,6 +217,7 @@ class ClipSlot:
             start=data.get("start", 0.0),
             end=data.get("end", 6.0),
             caption=data.get("caption", ""),
+            username=data.get("username", ""),
         )
 
 
@@ -414,20 +459,22 @@ class VideoCombinerStudio:
         ttk.Button(order_btns, text="Reset Countdown", command=self.reset_countdown_order).pack(side="left", padx=(0, 6))
         ttk.Button(order_btns, text="Batch Add Videos", command=self.batch_add_videos).pack(side="left")
 
-        cols = ("rank", "file", "start", "end", "dur", "caption")
+        cols = ("rank", "file", "user", "start", "end", "dur", "caption")
         self.tree = ttk.Treeview(left_panel, columns=cols, show="headings", selectmode="browse")
         self.tree.heading("rank", text="Slot")
         self.tree.heading("file", text="Source Video")
+        self.tree.heading("user", text="User")
         self.tree.heading("start", text="Start")
         self.tree.heading("end", text="End")
         self.tree.heading("dur", text="Duration")
         self.tree.heading("caption", text="Caption")
-        self.tree.column("rank", width=55, anchor="center")
-        self.tree.column("file", width=185, anchor="w")
-        self.tree.column("start", width=75, anchor="center")
-        self.tree.column("end", width=75, anchor="center")
-        self.tree.column("dur", width=65, anchor="center")
-        self.tree.column("caption", width=150, anchor="w")
+        self.tree.column("rank", width=50, anchor="center")
+        self.tree.column("file", width=165, anchor="w")
+        self.tree.column("user", width=105, anchor="w")
+        self.tree.column("start", width=68, anchor="center")
+        self.tree.column("end", width=68, anchor="center")
+        self.tree.column("dur", width=62, anchor="center")
+        self.tree.column("caption", width=135, anchor="w")
         sb = ttk.Scrollbar(left_panel, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -437,20 +484,19 @@ class VideoCombinerStudio:
         right_panel = ttk.Frame(pane, style="Panel.TFrame", padding=12)
         pane.add(right_panel, weight=2)
 
-        # ========== NEW: Multi-URL Text Box ==========
+        # ========== Multi-URL Text Box ==========
         url_box = ttk.Labelframe(right_panel, text="Batch Download URLs (X / Twitter / YouTube – Auto Detect)", padding=10)
         url_box.pack(fill="both", expand=False, pady=(0, 10))
 
         tip = ttk.Label(
             url_box,
             text="Paste one or more video URLs below (one per line or separated by space/comma).\n"
-                 "Supports X/Twitter + YouTube. Program auto-detects platform — no selection needed.",
+                 "Supports X/Twitter + YouTube. X usernames are auto-watermarked at top-right (50% opacity).",
             style="Muted.TLabel",
             wraplength=340,
         )
         tip.pack(anchor="w", pady=(0, 6))
 
-        # ScrolledText as the "rich text box"
         self.url_text = scrolledtext.ScrolledText(
             url_box,
             height=6,
@@ -466,7 +512,6 @@ class VideoCombinerStudio:
         )
         self.url_text.pack(fill="both", expand=True, pady=(0, 6))
 
-        # Cookie + buttons row
         ug = ttk.Frame(url_box, style="Panel.TFrame")
         ug.pack(fill="x")
 
@@ -485,7 +530,6 @@ class VideoCombinerStudio:
 
         ttk.Button(ug, text="Clear URLs", command=self.clear_url_text).pack(side="left")
 
-        # Status area
         status_frame = ttk.Frame(url_box, style="Panel.TFrame")
         status_frame.pack(fill="x", pady=(8, 0))
 
@@ -533,6 +577,9 @@ class VideoCombinerStudio:
         ttk.Label(g, text="Caption:", style="Panel.TLabel").grid(row=2, column=0, sticky="w", pady=3)
         self.caption_var = tk.StringVar(value="")
         ttk.Entry(g, textvariable=self.caption_var, width=14).grid(row=2, column=1, sticky="ew", padx=6, pady=3)
+        ttk.Label(g, text="User (Top-Right):", style="Panel.TLabel").grid(row=3, column=0, sticky="w", pady=3)
+        self.username_var = tk.StringVar(value="")
+        ttk.Entry(g, textvariable=self.username_var, width=14).grid(row=3, column=1, sticky="ew", padx=6, pady=3)
         g.columnconfigure(1, weight=1)
         act_row = ttk.Frame(slot_box, style="Panel.TFrame")
         act_row.pack(fill="x", pady=(8, 0))
@@ -621,7 +668,9 @@ class VideoCombinerStudio:
         self.dl_detail_var.set("")
 
         browser = self.cookie_var.get().strip().lower()
-        dl_dir = Path(self.out_var.get().strip()).parent / "x_downloads"
+        raw_out = self.out_var.get().strip()
+        base_dir = Path(raw_out).expanduser().resolve().parent if raw_out else (Path.home() / "Desktop").resolve()
+        dl_dir = base_dir / "x_downloads"
         dl_dir.mkdir(parents=True, exist_ok=True)
 
         threading.Thread(
@@ -640,7 +689,7 @@ class VideoCombinerStudio:
         return "Video"
 
     def _run_batch_download(self, urls: list[str], dl_dir: Path, browser: str):
-        success_files: list[str] = []
+        success_items: list[tuple[str, str]] = []
         failed: list[tuple[str, str]] = []
         total = len(urls)
 
@@ -650,17 +699,15 @@ class VideoCombinerStudio:
                 0,
                 lambda i=i, total=total, url=url, platform=platform: self._update_dl_status(
                     f"Downloading {i}/{total} ({platform})...",
-                    f"Current: {url[:80]}{'...' if len(url) > 80 else ''}",
+                    f"Saving to: {dl_dir} | {url[:65]}{'...' if len(url) > 65 else ''}",
                 ),
             )
 
-            # yt-dlp automatically detects YouTube / X / many other sites.
-            # Format string works well for both YouTube and X videos.
             ydl_opts = {
-                "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
-                "outtmpl": str(dl_dir / "%(uploader)s_%(id)s.%(ext)s"),
+                "format": "bv*+ba/b",
+                "outtmpl": str(dl_dir / "%(uploader|unknown)s_%(id)s.%(ext)s"),
                 "merge_output_format": "mp4",
-                "noplaylist": True,          # only download the single video, not whole playlist
+                "noplaylist": True,
                 "quiet": True,
                 "no_warnings": True,
                 "retries": 3,
@@ -672,65 +719,86 @@ class VideoCombinerStudio:
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     info = ydl.extract_info(url, download=True)
+                    if not info:
+                        raise RuntimeError("No video metadata returned.")
+
                     downloaded_file = ydl.prepare_filename(info)
                     p = Path(downloaded_file)
                     if not p.exists():
-                        # yt-dlp sometimes changes extension after merge
                         mp4_candidate = p.with_suffix(".mp4")
                         if mp4_candidate.exists():
                             p = mp4_candidate
                     if not p.exists():
-                        raise FileNotFoundError("Downloaded file could not be located.")
-                    success_files.append(str(p))
-            except Exception as e:
-                failed.append((url, str(e)[:150]))
+                        vid_id = str(info.get("id", ""))
+                        matches = list(dl_dir.glob(f"*_{vid_id}.*")) if vid_id else []
+                        if matches:
+                            p = matches[0]
+                    if not p.exists():
+                        raise FileNotFoundError(f"Downloaded file not found in {dl_dir}")
 
-        # Finished — assign successful files to slots and update UI
-        self.root.after(0, lambda: self._on_batch_done(success_files, failed, total))
+                    username = extract_x_username(url, info)
+                    success_items.append((str(p), username))
+            except Exception as e:
+                err_msg = str(e).strip().splitlines()[-1] if str(e).strip() else repr(e)
+                failed.append((url, err_msg[:180]))
+                self.root.after(
+                    0,
+                    lambda i=i, total=total, err_msg=err_msg: self._update_dl_status(
+                        f"Downloading {i}/{total} (Error)",
+                        f"Last error: {err_msg[:140]}",
+                    ),
+                )
+
+        self.root.after(0, lambda: self._on_batch_done(success_items, failed, total, dl_dir))
 
     def _update_dl_status(self, main: str, detail: str = ""):
         self.dl_status_var.set(main)
         self.dl_detail_var.set(detail)
 
-    def _on_batch_done(self, success_files: list[str], failed: list[tuple[str, str]], total: int):
+    def _on_batch_done(
+        self,
+        success_items: list[tuple[str, str]],
+        failed: list[tuple[str, str]],
+        total: int,
+        dl_dir: Path,
+    ):
         self._downloading = False
         self.progress.stop()
         self.dl_all_btn.config(state="normal")
         self.export_btn.config(state="normal")
 
-        # Auto-assign downloaded videos into empty slots (or append)
-        for path in success_files:
+        for path, username in success_items:
             target_idx = self._pick_target_slot_for_new_video()
-            self._assign_video_to_slot(target_idx, path, select_slot=False)
+            self._assign_video_to_slot(target_idx, path, select_slot=False, username=username)
 
         self._refresh_slots_table()
         if self.slots:
             self._load_slot_to_editor(min(self.selected_idx, len(self.slots) - 1))
 
-        ok_count = len(success_files)
+        ok_count = len(success_items)
         fail_count = len(failed)
-        self.dl_status_var.set(f"Batch finished: {ok_count} success, {fail_count} failed (total {total})")
+        self.dl_status_var.set(f"Batch finished: {ok_count} success, {fail_count} failed (folder: {dl_dir})")
         if failed:
-            fail_preview = "\n".join(f"• {u[:60]}... → {err}" for u, err in failed[:3])
+            fail_preview = "\n".join(f"• {u[:55]}... → {err}" for u, err in failed[:3])
             if len(failed) > 3:
                 fail_preview += f"\n... and {len(failed) - 3} more"
             self.dl_detail_var.set(fail_preview)
             messagebox.showwarning(
                 "Batch Complete (with errors)",
-                f"Downloaded {ok_count}/{total} videos (YouTube + X auto-detected).\n\n"
+                f"Folder: {dl_dir}\n"
+                f"Downloaded {ok_count}/{total} videos.\n\n"
                 f"Failed ({fail_count}):\n" + "\n".join(
                     f"{u[:50]}... → {err}" for u, err in failed[:5]
                 ),
             )
         else:
-            self.dl_detail_var.set("All videos added to clip slots.")
+            self.dl_detail_var.set(f"Saved to {dl_dir} and added to clip slots.")
             messagebox.showinfo(
                 "Batch Complete",
-                f"Successfully downloaded {ok_count} video(s)\n"
-                f"(YouTube & X/Twitter auto-detected) and added them to slots.",
+                f"Successfully downloaded {ok_count} video(s) to:\n{dl_dir}",
             )
 
-    # ---------- rest of original methods (kept) ----------
+    # ---------- rest of original methods ----------
     def _get_full_title(self) -> str:
         prefix = self.prefix_var.get().strip() or "Top"
         topic = self.topic_var.get().strip() or "highlights"
@@ -769,9 +837,10 @@ class VideoCombinerStudio:
         self._update_preview_banner()
         return len(self.slots) - 1
 
-    def _assign_video_to_slot(self, slot_idx: int, path: str, select_slot: bool = True):
+    def _assign_video_to_slot(self, slot_idx: int, path: str, select_slot: bool = True, username: str = ""):
         s = self.slots[slot_idx]
         s.path = path
+        s.username = username.strip()
         dur = get_media_duration(path)
         s.start = 0.0
         if dur > 0:
@@ -832,6 +901,7 @@ class VideoCombinerStudio:
                 values=(
                     f"#{s.rank}",
                     fname,
+                    s.username or "-",
                     f"{s.start:.2f}s",
                     f"{s.end:.2f}s",
                     f"{s.duration:.2f}s",
@@ -857,6 +927,7 @@ class VideoCombinerStudio:
         self.start_var.set(f"{s.start:.2f}")
         self.end_var.set(f"{s.end:.2f}")
         self.caption_var.set(s.caption)
+        self.username_var.set(s.username)
 
     def on_select_slot(self, _event=None):
         sel = self.tree.selection()
@@ -887,6 +958,7 @@ class VideoCombinerStudio:
                 break
             slot = self.slots[target_idx]
             slot.path = p
+            slot.username = ""
             dur = get_media_duration(p)
             slot.start = 0.0
             if dur > 0:
@@ -898,6 +970,7 @@ class VideoCombinerStudio:
 
     def clear_slot_video(self):
         self.slots[self.selected_idx].path = ""
+        self.slots[self.selected_idx].username = ""
         self._refresh_slots_table()
         self._load_slot_to_editor(self.selected_idx)
 
@@ -920,6 +993,7 @@ class VideoCombinerStudio:
         s.start = round(st, 2)
         s.end = round(en, 2)
         s.caption = self.caption_var.get().strip()
+        s.username = self.username_var.get().strip()
         self._refresh_slots_table()
         self._load_slot_to_editor(self.selected_idx)
 
@@ -1030,35 +1104,54 @@ class VideoCombinerStudio:
             if s.end <= s.start:
                 messagebox.showerror("Invalid Range", f"Slot #{s.rank} end time must be greater than start time.")
                 return
-        out_file = Path(self.out_var.get().strip())
-        out_file.parent.mkdir(parents=True, exist_ok=True)
+        raw_out = self.out_var.get().strip()
+        if not raw_out:
+            messagebox.showwarning("No Output Path", "Specify an output MP4 file path.")
+            return
+        try:
+            out_file = Path(raw_out).expanduser().resolve()
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+        except Exception as e:
+            messagebox.showerror("Invalid Output Path", f"Cannot access output path:\n{e}")
+            return
+
         self.export_btn.config(state="disabled")
         self.dl_all_btn.config(state="disabled")
         self.progress.start(10)
+        self.dl_status_var.set(f"Exporting {len(active_slots)} clip(s)...")
+        self.dl_detail_var.set(f"Output: {out_file}")
         threading.Thread(target=self._run_export, args=(active_slots, out_file), daemon=True).start()
 
     def _run_export(self, active_slots: list[ClipSlot], out_file: Path):
         temp_dir = out_file.parent / "_combiner_temp"
-        temp_dir.mkdir(exist_ok=True)
+        temp_dir.mkdir(parents=True, exist_ok=True)
         part_files: list[Path] = []
         full_title = self._get_full_title()
         ratio = self.ratio_var.get()
         overlay = self.overlay_var.get()
         font_opt = format_fontfile_option(self.font_path)
+        total_clips = len(active_slots)
         try:
             for i, s in enumerate(active_slots):
+                self.root.after(
+                    0,
+                    lambda idx=i + 1, tot=total_clips, rk=s.rank: self._update_dl_status(
+                        f"Exporting clip {idx}/{tot} (Slot #{rk})...",
+                        f"Rendering to {temp_dir}",
+                    ),
+                )
                 part_path = temp_dir / f"slot_{i:02d}_rank{s.rank}.mp4"
                 dur = s.duration
                 if ratio == "shorts_9x16":
                     w, h = 1080, 1920
                     base_vf = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,format=yuv420p"
                     title_y, rank_y, cap_y = "130", "260", "1560"
-                    title_sz, rank_sz, cap_sz = "56", "78", "44"
+                    title_sz, rank_sz, cap_sz, user_sz = "56", "78", "44", "34"
                 else:
                     w, h = 1920, 1080
                     base_vf = f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p"
                     title_y, rank_y, cap_y = "45", "125", "930"
-                    title_sz, rank_sz, cap_sz = "44", "58", "36"
+                    title_sz, rank_sz, cap_sz, user_sz = "44", "58", "36", "28"
                 filters = [base_vf]
                 if overlay in ("title_and_rank", "rank_only"):
                     if overlay == "title_and_rank":
@@ -1079,42 +1172,102 @@ class VideoCombinerStudio:
                         f"drawtext={font_opt}text='{c_esc}':fontcolor=white:fontsize={cap_sz}:"
                         f"box=1:boxcolor=black@0.6:boxborderw=10:x=(w-text_w)/2:y={cap_y}"
                     )
+
+                if s.username:
+                    u_esc = escape_drawtext_value(s.username)
+                    filters.append(
+                        f"drawtext={font_opt}text='{u_esc}':fontcolor=white@0.5:fontsize={user_sz}:"
+                        f"box=1:boxcolor=black@0.25:boxborderw=8:x=w-text_w-30:y=30"
+                    )
+
                 vf_chain = ",".join(filters)
-                af_chain = "aresample=44100,pan=stereo|c0<c0+c1|c1<c0+c1"
-                cmd = [
-                    "ffmpeg",
-                    "-y",
-                    "-ss",
-                    f"{s.start:.3f}",
-                    "-t",
-                    f"{dur:.3f}",
-                    "-i",
-                    s.path,
-                    "-vf",
-                    vf_chain,
-                    "-af",
-                    af_chain,
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "fast",
-                    "-crf",
-                    "22",
-                    "-c:a",
-                    "aac",
-                    "-b:a",
-                    "192k",
-                    "-movflags",
-                    "+faststart",
-                    str(part_path),
-                ]
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=True)
+                src_has_audio = has_audio_stream(s.path)
+
+                if src_has_audio:
+                    af_chain = "aresample=44100,pan=stereo|c0<c0+c1|c1<c0+c1"
+                    cmd = [
+                        "ffmpeg",
+                        "-y",
+                        "-ss",
+                        f"{s.start:.3f}",
+                        "-t",
+                        f"{dur:.3f}",
+                        "-i",
+                        str(Path(s.path).resolve()),
+                        "-vf",
+                        vf_chain,
+                        "-af",
+                        af_chain,
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "fast",
+                        "-crf",
+                        "22",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "192k",
+                        "-movflags",
+                        "+faststart",
+                        str(part_path),
+                    ]
+                else:
+                    cmd = [
+                        "ffmpeg",
+                        "-y",
+                        "-ss",
+                        f"{s.start:.3f}",
+                        "-t",
+                        f"{dur:.3f}",
+                        "-i",
+                        str(Path(s.path).resolve()),
+                        "-f",
+                        "lavfi",
+                        "-t",
+                        f"{dur:.3f}",
+                        "-i",
+                        "anullsrc=channel_layout=stereo:sample_rate=44100",
+                        "-vf",
+                        vf_chain,
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "1:a:0",
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "fast",
+                        "-crf",
+                        "22",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "192k",
+                        "-shortest",
+                        "-movflags",
+                        "+faststart",
+                        str(part_path),
+                    ]
+
+                res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+                if res.returncode != 0:
+                    raise RuntimeError(f"FFmpeg clip #{s.rank} error (code {res.returncode}):\n{res.stderr[-700:]}")
+                if not part_path.exists() or part_path.stat().st_size == 0:
+                    raise RuntimeError(f"Clip #{s.rank} produced empty output file.")
                 part_files.append(part_path)
 
+            self.root.after(
+                0,
+                lambda: self._update_dl_status(
+                    "Merging all clips into final MP4...",
+                    f"Writing {out_file}",
+                ),
+            )
             concat_txt = temp_dir / "list.txt"
             with concat_txt.open("w", encoding="utf-8") as f:
                 for pf in part_files:
-                    safe_p = str(pf.resolve()).replace("'", "'\\''")
+                    safe_p = str(pf.resolve()).replace("\\", "/").replace("'", "'\\''")
                     f.write(f"file '{safe_p}'\n")
 
             merge_cmd = [
@@ -1126,21 +1279,17 @@ class VideoCombinerStudio:
                 "0",
                 "-i",
                 str(concat_txt),
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-crf",
-                "22",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
+                "-c",
+                "copy",
                 "-movflags",
                 "+faststart",
                 str(out_file),
             ]
-            subprocess.run(merge_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=True)
+            mres = subprocess.run(merge_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+            if mres.returncode != 0:
+                raise RuntimeError(f"FFmpeg merge error (code {mres.returncode}):\n{mres.stderr[-700:]}")
+            if not out_file.exists() or out_file.stat().st_size == 0:
+                raise RuntimeError(f"Final file was not created at:\n{out_file}")
 
             for pf in part_files:
                 if pf.exists():
@@ -1151,20 +1300,23 @@ class VideoCombinerStudio:
                 temp_dir.rmdir()
             except OSError:
                 pass
-            self.root.after(0, lambda: self._on_done(True, f"Exported to:\n{out_file}"))
-        except subprocess.CalledProcessError as e:
-            err = e.stderr[-600:] if e.stderr else str(e)
-            self.root.after(0, lambda: self._on_done(False, f"FFmpeg failed:\n{err}"))
-        except Exception as e:
-            self.root.after(0, lambda: self._on_done(False, f"Error:\n{e}"))
+            done_msg = f"Exported successfully to:\n{out_file}"
+            self.root.after(0, lambda m=done_msg: self._on_done(True, m))
+        except Exception as exc:
+            err_msg = str(exc)
+            self.root.after(0, lambda m=err_msg: self._on_done(False, m))
 
     def _on_done(self, ok: bool, msg: str):
         self.progress.stop()
         self.export_btn.config(state="normal")
         self.dl_all_btn.config(state="normal")
         if ok:
+            self.dl_status_var.set("Export finished!")
+            self.dl_detail_var.set(msg.replace("\n", " "))
             messagebox.showinfo("Done", msg)
         else:
+            self.dl_status_var.set("Export failed.")
+            self.dl_detail_var.set(msg.splitlines()[0] if msg else "Unknown error")
             messagebox.showerror("Export Failed", msg)
 
 
