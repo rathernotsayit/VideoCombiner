@@ -39,4 +39,28 @@ The original Tkinter application remains available:
 python app.py
 ```
 
-It requires Python 3.10+, FFmpeg/FFprobe, and optionally `yt-dlp` for URL downloads.
+It requires Python 3.10+, Tkinter, FFmpeg/FFprobe, and optionally `yt-dlp` for URL downloads.
+
+### Command-line interface
+
+The same `app.py` can run without opening a window. `render` consumes a JSON template saved from the desktop app; video paths in the template can be absolute or relative to the template file.
+
+```bash
+# Show available commands
+python app.py --help
+
+# Render a saved template; use its output/aspect/overlay settings
+python app.py render project.json
+
+# Override the output file and selected render settings
+python app.py render project.json -o ./final.mp4 --ratio shorts_9x16 --overlay title_and_rank
+
+# Download one or more supported URLs (requires yt-dlp)
+python -m pip install yt-dlp
+python app.py download "https://www.youtube.com/watch?v=VIDEO_ID" -o ./downloads
+
+# Use locally available browser cookies when a site requires authentication
+python app.py download "https://x.com/..." --cookies-from-browser chrome
+```
+
+CLI rendering requires FFmpeg/FFprobe and uses the template's clip order, time ranges, captions, usernames, and export settings. Run `python app.py gui` to explicitly open the desktop interface; running `python app.py` still opens it by default.

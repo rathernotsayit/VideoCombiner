@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+import argparse
 import os
 import sys
 import json
@@ -5,8 +8,12 @@ import re
 import subprocess
 import threading
 from pathlib import Path
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, scrolledtext
+try:
+    import tkinter as tk
+    from tkinter import ttk, filedialog, messagebox, scrolledtext
+except ImportError:  # CLI commands can run on systems without Tk installed.
+    tk = None
+    ttk = filedialog = messagebox = scrolledtext = None
 
 try:
     import yt_dlp
@@ -49,6 +56,19 @@ def check_ffmpeg() -> bool:
     try:
         subprocess.run(
             ["ffmpeg", "-version"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def check_ffprobe() -> bool:
+    try:
+        subprocess.run(
+            ["ffprobe", "-version"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=True,
@@ -1320,7 +1340,259 @@ class VideoCombinerStudio:
             messagebox.showerror("Export Failed", msg)
 
 
+def load_cli_template(template_path: str | Path) -> tuple[dict, list[ClipSlot]]:
+    """Load a GUI-compatible JSON project template for command-line rendering."""
+    path = Path(template_path).expanduser().resolve()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in template {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("Template must contain a JSON object.")
+    raw_slots = data.get("slots")
+    if not isinstance(raw_slots, list) or not raw_slots:
+        raise ValueError("Template must contain a non-empty 'slots' array.")
+
+    slots = []
+    for index, item in enumerate(raw_slots, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"Template slot {index} must be a JSON object.")
+        slot = ClipSlot.from_dict(item)
+        if slot.path and not Path(slot.path).expanduser().is_absolute():
+            slot.path = str((path.parent / slot.path).resolve())
+        slots.append(slot)
+    return data, slots
+
+
+def export_video_cli(
+    slots: list[ClipSlot],
+    output: str | Path,
+    title: str,
+    ratio: str = "shorts_9x16",
+    overlay: str = "title_and_rank",
+    font_path: str | None = None,
+) -> Path:
+    """Render and concatenate clips without creating a Tkinter window."""
+    if not check_ffmpeg() or not check_ffprobe():
+        raise RuntimeError("FFmpeg and FFprobe must both be installed and available in PATH before rendering.")
+    active_slots = [slot for slot in slots if slot.path]
+    if not active_slots:
+        raise ValueError("No source videos found. Add video paths to the template first.")
+    if ratio not in {"shorts_9x16", "landscape_16x9"}:
+        raise ValueError("ratio must be 'shorts_9x16' or 'landscape_16x9'.")
+    if overlay not in {"title_and_rank", "rank_only", "none"}:
+        raise ValueError("overlay must be 'title_and_rank', 'rank_only', or 'none'.")
+
+    for slot in active_slots:
+        source = Path(slot.path).expanduser()
+        if not source.is_file():
+            raise FileNotFoundError(f"Slot #{slot.rank} source does not exist: {source}")
+        if slot.start < 0 or slot.end <= slot.start:
+            raise ValueError(f"Slot #{slot.rank} has an invalid start/end range.")
+
+    out_file = Path(output).expanduser().resolve()
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    temp_dir = out_file.parent / "_combiner_temp"
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    part_files: list[Path] = []
+    font_opt = format_fontfile_option(font_path or find_default_font())
+
+    if ratio == "shorts_9x16":
+        width, height = 1080, 1920
+        base_vf = f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps=30,format=yuv420p"
+        title_y, rank_y, caption_y = "130", "260", "1560"
+        title_size, rank_size, caption_size, user_size = "56", "78", "44", "34"
+    else:
+        width, height = 1920, 1080
+        base_vf = f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p"
+        title_y, rank_y, caption_y = "45", "125", "930"
+        title_size, rank_size, caption_size, user_size = "44", "58", "36", "28"
+
+    try:
+        for index, slot in enumerate(active_slots):
+            print(f"Rendering clip {index + 1}/{len(active_slots)} (slot #{slot.rank})...", flush=True)
+            part_path = temp_dir / f"slot_{index:02d}_rank{slot.rank}.mp4"
+            filters = [base_vf]
+            if overlay in ("title_and_rank", "rank_only"):
+                if overlay == "title_and_rank":
+                    escaped_title = escape_drawtext_value(title)
+                    filters.append(
+                        f"drawtext={font_opt}text='{escaped_title}':fontcolor=white:fontsize={title_size}:"
+                        f"box=1:boxcolor=black@0.65:boxborderw=14:x=(w-text_w)/2:y={title_y}"
+                    )
+                rank_text = f"#{slot.rank}" + (f" - {slot.caption}" if slot.caption else "")
+                escaped_rank = escape_drawtext_value(rank_text)
+                filters.append(
+                    f"drawtext={font_opt}text='{escaped_rank}':fontcolor=yellow:fontsize={rank_size}:"
+                    f"box=1:boxcolor=black@0.72:boxborderw=14:x=(w-text_w)/2:y={rank_y}"
+                )
+            elif overlay == "none" and slot.caption:
+                escaped_caption = escape_drawtext_value(slot.caption)
+                filters.append(
+                    f"drawtext={font_opt}text='{escaped_caption}':fontcolor=white:fontsize={caption_size}:"
+                    f"box=1:boxcolor=black@0.6:boxborderw=10:x=(w-text_w)/2:y={caption_y}"
+                )
+            if slot.username:
+                escaped_username = escape_drawtext_value(slot.username)
+                filters.append(
+                    f"drawtext={font_opt}text='{escaped_username}':fontcolor=white@0.5:fontsize={user_size}:"
+                    "box=1:boxcolor=black@0.25:boxborderw=8:x=w-text_w-30:y=30"
+                )
+
+            command = [
+                "ffmpeg", "-y", "-ss", f"{slot.start:.3f}", "-t", f"{slot.duration:.3f}",
+                "-i", str(Path(slot.path).expanduser().resolve()),
+            ]
+            source_has_audio = has_audio_stream(slot.path)
+            if source_has_audio:
+                command += ["-vf", ",".join(filters), "-af", "aresample=44100,pan=stereo|c0<c0+c1|c1<c0+c1"]
+            else:
+                command += [
+                    "-f", "lavfi", "-t", f"{slot.duration:.3f}", "-i",
+                    "anullsrc=channel_layout=stereo:sample_rate=44100", "-vf", ",".join(filters),
+                    "-map", "0:v:0", "-map", "1:a:0",
+                ]
+            command += [
+                "-c:v", "libx264", "-preset", "fast", "-crf", "22", "-c:a", "aac", "-b:a", "192k",
+            ]
+            if not source_has_audio:
+                command.append("-shortest")
+            command += ["-movflags", "+faststart", str(part_path)]
+
+            result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if result.returncode:
+                raise RuntimeError(f"FFmpeg failed on slot #{slot.rank}:\n{result.stderr[-1200:]}")
+            if not part_path.is_file() or part_path.stat().st_size == 0:
+                raise RuntimeError(f"FFmpeg produced an empty file for slot #{slot.rank}.")
+            part_files.append(part_path)
+
+        print("Merging rendered clips...", flush=True)
+        concat_file = temp_dir / "list.txt"
+        with concat_file.open("w", encoding="utf-8") as stream:
+            for part in part_files:
+                safe_path = str(part.resolve()).replace("\\", "/").replace("'", "'\\''")
+                stream.write(f"file '{safe_path}'\n")
+        merge = subprocess.run(
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file), "-c", "copy", "-movflags", "+faststart", str(out_file)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if merge.returncode:
+            raise RuntimeError(f"FFmpeg failed to merge clips:\n{merge.stderr[-1200:]}")
+        if not out_file.is_file() or out_file.stat().st_size == 0:
+            raise RuntimeError(f"Output file was not created: {out_file}")
+        print(f"Done: {out_file}")
+        return out_file
+    finally:
+        for part in part_files:
+            part.unlink(missing_ok=True)
+        (temp_dir / "list.txt").unlink(missing_ok=True)
+        try:
+            temp_dir.rmdir()
+        except OSError:
+            pass
+
+
+def download_urls_cli(urls: list[str], output_dir: str | Path, browser: str = "") -> int:
+    """Download URLs with yt-dlp; return the number of failed downloads."""
+    if not YTDLP_OK:
+        raise RuntimeError("yt-dlp is not installed. Install it with: python -m pip install yt-dlp")
+    urls = extract_urls_from_text("\n".join(urls))
+    if not urls:
+        raise ValueError("No valid http/https URLs were provided.")
+    destination = Path(output_dir).expanduser().resolve()
+    destination.mkdir(parents=True, exist_ok=True)
+    failures = 0
+    for index, url in enumerate(urls, start=1):
+        print(f"Downloading {index}/{len(urls)}: {url}", flush=True)
+        options = {
+            "format": "bv*+ba/b",
+            "outtmpl": str(destination / "%(uploader|unknown)s_%(id)s.%(ext)s"),
+            "merge_output_format": "mp4",
+            "noplaylist": True,
+            "quiet": True,
+            "no_warnings": True,
+            "retries": 3,
+            "fragment_retries": 3,
+        }
+        if browser:
+            options["cookiesfrombrowser"] = (browser,)
+        try:
+            with yt_dlp.YoutubeDL(options) as ydl:
+                info = ydl.extract_info(url, download=True)
+                if not info:
+                    raise RuntimeError("No video metadata returned.")
+                downloaded = Path(ydl.prepare_filename(info))
+                if not downloaded.exists() and downloaded.with_suffix(".mp4").exists():
+                    downloaded = downloaded.with_suffix(".mp4")
+                if not downloaded.exists():
+                    candidates = list(destination.glob(f"*_{info.get('id', '')}.*"))
+                    if candidates:
+                        downloaded = candidates[0]
+                if not downloaded.exists():
+                    raise FileNotFoundError("yt-dlp completed but the output file was not found.")
+                print(f"Saved: {downloaded}")
+        except Exception as exc:
+            failures += 1
+            print(f"Failed: {url}\n  {exc}", file=sys.stderr)
+    return failures
+
+
+def build_argument_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Create countdown compilation videos from templates, or launch the VideoCombiner GUI.",
+        epilog="Run without a command to open the desktop GUI. See README.md for examples.",
+    )
+    parser.add_argument("--version", action="version", version="VideoCombiner 1.0")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("gui", help="open the desktop GUI (also the default)")
+
+    render = commands.add_parser("render", help="render and merge clips from a saved JSON template")
+    render.add_argument("template", help="template JSON saved by the GUI")
+    render.add_argument("-o", "--output", help="output video path (defaults to the template's output)")
+    render.add_argument("--prefix", help="title prefix (default: template value or Top)")
+    render.add_argument("--topic", help="title topic (default: template value or highlights)")
+    render.add_argument("--ratio", choices=("shorts_9x16", "landscape_16x9"), help="output aspect ratio")
+    render.add_argument("--overlay", choices=("title_and_rank", "rank_only", "none"), help="text overlay mode")
+    render.add_argument("--font", help="font file for FFmpeg text overlays")
+
+    download = commands.add_parser("download", help="download one or more URLs using yt-dlp")
+    download.add_argument("urls", nargs="+", help="video URLs")
+    download.add_argument("-o", "--output-dir", default="x_downloads", help="download folder (default: ./x_downloads)")
+    download.add_argument("--cookies-from-browser", choices=("chrome", "edge", "firefox"), default="", help="use cookies from a local browser profile")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_argument_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.command in (None, "gui"):
+            if tk is None:
+                raise RuntimeError("Tkinter is not installed. Install your OS's python-tkinter package to use the GUI.")
+            root = tk.Tk()
+            VideoCombinerStudio(root)
+            root.mainloop()
+            return 0
+        if args.command == "render":
+            data, slots = load_cli_template(args.template)
+            prefix = args.prefix if args.prefix is not None else str(data.get("prefix") or "Top")
+            topic = args.topic if args.topic is not None else str(data.get("topic") or "highlights")
+            title = f"{prefix.strip() or 'Top'} {len(slots)} {topic.strip() or 'highlights'} moment"
+            output = args.output or data.get("output") or "combined_short.mp4"
+            ratio = args.ratio or data.get("ratio", "shorts_9x16")
+            overlay = args.overlay or data.get("overlay", "title_and_rank")
+            export_video_cli(slots, output, title, ratio, overlay, args.font)
+            return 0
+        if args.command == "download":
+            return 1 if download_urls_cli(args.urls, args.output_dir, args.cookies_from_browser) else 0
+    except (ValueError, OSError, RuntimeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
-    root = tk.Tk()
-    app = VideoCombinerStudio(root)
-    root.mainloop()
+    raise SystemExit(main())
