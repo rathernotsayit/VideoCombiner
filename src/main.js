@@ -189,7 +189,7 @@ async function downloadQueuedUrls() {
   if (files.length) attachFiles(files, state.selected)
   const messages = []
   if (files.length) messages.push(`${files.length} direct video${files.length === 1 ? '' : 's'} downloaded`)
-  if (failed.length) messages.push(`${failed.length} URL${failed.length === 1 ? '' : 's'} failed; check the URL or server log`)
+  if (failed.length) messages.push(`${failed.length} URL${failed.length === 1 ? '' : 's'} failed: ${failed[0].slice(0, 220)}`)
   if (files.length && !failed.length) state.urls = []
   state.notice = messages.join('. ') || 'No downloadable videos found.'
   render()
