@@ -171,7 +171,11 @@ async function downloadQueuedUrls() {
       const response = social
         ? await fetch('/api/download', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) })
         : await fetch(url)
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      if (!response.ok) {
+        let message = `HTTP ${response.status}`
+        try { message = (await response.json()).error || message } catch {}
+        throw new Error(message)
+      }
       const blob = await response.blob()
       if (!blob.type.startsWith('video/')) throw new Error('URL did not return a video file')
       const headerName = response.headers.get('content-disposition')?.match(/filename="?([^";]+)"?/i)?.[1]
