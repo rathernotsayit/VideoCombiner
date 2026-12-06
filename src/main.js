@@ -93,7 +93,7 @@ function render() {
 
           <section class="card url-card"><div class="card-heading"><div><div class="section-kicker">03 / BATCH SOURCES</div><h3>URL intake</h3></div><span class="beta">BROWSER MODE</span></div><p class="helper">Paste YouTube, X/Twitter, or direct video URLs. A server-side downloader (yt-dlp) is required for fetching them; this browser version keeps the queue ready without exposing your cookies.</p><textarea id="url-input" placeholder="https://youtube.com/...\nhttps://x.com/...">${state.urls.join('\n')}</textarea><div class="url-actions"><button class="button accent" id="queue-urls">Add to queue</button><button class="button ghost" id="clear-urls">Clear</button></div><div class="queue">${state.urls.length ? state.urls.map((url, i) => `<div><span class="queue-number">${String(i + 1).padStart(2, '0')}</span><span>${esc(url)}</span><span class="queued">Queued</span></div>`).join('') : '<div class="empty">No URLs queued yet.</div>'}</div></section>
 
-          <section class="card export-card"><div class="section-kicker">04 / EXPORT SETUP</div><h3>Output settings</h3><div class="form-grid"><label>ASPECT<select id="ratio"><option value="shorts_9x16" ${state.ratio === 'shorts_9x16' ? 'selected' : ''}>9:16 Shorts</option><option value="landscape_16x9" ${state.ratio === 'landscape_16x9' ? 'selected' : ''}>16:9 Landscape</option></select></label><label>OVERLAY<select id="overlay"><option value="title_and_rank" ${state.overlay === 'title_and_rank' ? 'selected' : ''}>Title + rank</option><option value="rank_only" ${state.overlay === 'rank_only' ? 'selected' : ''}>Rank only</option><option value="none" ${state.overlay === 'none' ? 'selected' : ''}>None</option></select></label></div><div class="export-note"><span>i</span><div><strong>Browser preview mode</strong><br />Download a project manifest now. FFmpeg rendering can be connected as a server step later.</div></div><button class="button export-button" id="export">Download project manifest <span>↗</span></button></section>
+          <section class="card export-card"><div class="section-kicker">04 / EXPORT SETUP</div><h3>Output settings</h3><div class="form-grid"><label>ASPECT<select id="ratio"><option value="shorts_9x16" ${state.ratio === 'shorts_9x16' ? 'selected' : ''}>9:16 Shorts</option><option value="landscape_16x9" ${state.ratio === 'landscape_16x9' ? 'selected' : ''}>16:9 Landscape</option></select></label><label>OVERLAY<select id="overlay"><option value="title_and_rank" ${state.overlay === 'title_and_rank' ? 'selected' : ''}>Title + rank</option><option value="rank_only" ${state.overlay === 'rank_only' ? 'selected' : ''}>Rank only</option><option value="none" ${state.overlay === 'none' ? 'selected' : ''}>None</option></select></label></div><div class="export-note"><span>i</span><div><strong>Browser video export</strong><br />Selected local clips are combined in this browser and downloaded as a WebM video. Nothing is uploaded.</div></div><button class="button export-button" id="export">Download video <span>↗</span></button></section>
         </aside>
       </main>
       <footer><span class="live-dot"></span>${esc(state.notice)}<span class="footer-right">${state.slots.filter((item) => item.file).length}/${state.slots.length} local clips attached</span></footer>
@@ -129,7 +129,7 @@ function bindEvents() {
   $('#clear-urls').addEventListener('click', () => { state.urls = []; render() })
   $('#save-template').addEventListener('click', saveTemplate)
   $('#load-template').addEventListener('change', loadTemplate)
-  $('#export').addEventListener('click', exportManifest)
+  $('#export').addEventListener('click', exportVideo)
 }
 
 function attachFiles(files, startIndex = state.selected) {
@@ -166,8 +166,100 @@ function templateData() {
 
 function saveTemplate() { download(JSON.stringify(templateData(), null, 2), 'video-combiner-template.json', 'application/json'); state.notice = 'Template JSON downloaded.'; render() }
 function loadTemplate(event) { const file = event.target.files[0]; if (!file) return; const reader = new FileReader(); reader.onload = () => { try { const data = JSON.parse(reader.result); state.prefix = data.prefix || 'Top'; state.topic = data.topic || 'highlights'; state.ratio = data.ratio || 'shorts_9x16'; state.overlay = data.overlay || 'title_and_rank'; state.slots = (data.slots || []).map((slot) => ({ ...newSlot(slot.rank || 1), ...slot, file: null })); state.selected = 0; state.notice = 'Template loaded. Re-attach local videos to restore media.'; render() } catch { state.notice = 'Could not read that template JSON.'; render() } }; reader.readAsText(file) }
-function exportManifest() { const payload = { ...templateData(), generated_at: new Date().toISOString(), browser_files: state.slots.filter((slot) => slot.file).map((slot) => slot.file.name), note: 'This browser manifest preserves the edit plan. Use FFmpeg/yt-dlp server integration to render or download media.' }; download(JSON.stringify(payload, null, 2), 'video-combiner-project.json', 'application/json'); state.notice = 'Project manifest downloaded.'; render() }
-function download(content, filename, type) { const blob = new Blob([content], { type }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = filename; link.click(); URL.revokeObjectURL(url) }
+async function exportVideo() {
+  const clips = state.slots.filter((slot) => slot.file)
+  if (!clips.length) {
+    state.notice = 'Attach at least one local video before exporting.'
+    render()
+    return
+  }
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) {
+    state.notice = 'This browser cannot export video. Try the latest Chrome, Edge, or Firefox.'
+    render()
+    return
+  }
+
+  const button = $('#export')
+  button.disabled = true
+  button.innerHTML = 'Rendering video… <span>⌛</span>'
+  state.notice = `Rendering ${clips.length} clip${clips.length === 1 ? '' : 's'} in your browser…`
+  const urls = clips.map((slot) => ({ slot, url: URL.createObjectURL(slot.file) }))
+  try {
+    const portrait = state.ratio === 'shorts_9x16'
+    const width = portrait ? 720 : 1280
+    const height = portrait ? 1280 : 720
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext('2d')
+    const video = document.createElement('video')
+    video.playsInline = true
+    video.muted = true
+    video.preload = 'auto'
+    const canvasStream = canvas.captureStream(30)
+    const mediaStream = new MediaStream(canvasStream.getVideoTracks())
+    const mimeType = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find((type) => MediaRecorder.isTypeSupported(type))
+    if (!mimeType) throw new Error('WebM recording is not supported by this browser.')
+    const recorder = new MediaRecorder(mediaStream, { mimeType, videoBitsPerSecond: 6_000_000 })
+    const chunks = []
+    recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data) }
+    const stopped = new Promise((resolve, reject) => { recorder.onstop = resolve; recorder.onerror = () => reject(new Error('Video recording failed.')) })
+    recorder.start(250)
+
+    for (let index = 0; index < urls.length; index += 1) {
+      const { slot, url } = urls[index]
+      video.src = url
+      await new Promise((resolve, reject) => { video.onloadedmetadata = resolve; video.onerror = () => reject(new Error(`Could not read ${slot.file.name}.`)) })
+      const start = Math.max(0, Math.min(slot.start, video.duration || slot.start))
+      const end = Math.max(start + 0.05, Math.min(slot.end, video.duration || slot.end))
+      video.currentTime = start
+      await new Promise((resolve) => { video.onseeked = resolve })
+      await video.play()
+      while (!video.ended && video.currentTime < end) {
+        drawVideoFrame(context, video, width, height, slot, index)
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+      }
+      video.pause()
+    }
+    recorder.stop()
+    await stopped
+    download(new Blob(chunks, { type: mimeType }), `${safeFilename(title())}.webm`, mimeType)
+    state.notice = 'Video downloaded successfully.'
+  } catch (error) {
+    state.notice = error.message || 'Video export failed.'
+  } finally {
+    urls.forEach(({ url }) => URL.revokeObjectURL(url))
+    render()
+  }
+}
+
+function drawVideoFrame(context, video, width, height, slot, index) {
+  context.fillStyle = '#08070d'
+  context.fillRect(0, 0, width, height)
+  const scale = Math.max(width / video.videoWidth, height / video.videoHeight)
+  const drawWidth = video.videoWidth * scale
+  const drawHeight = video.videoHeight * scale
+  context.drawImage(video, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight)
+  if (state.overlay === 'none') return
+  context.save()
+  context.shadowColor = 'rgba(0,0,0,.8)'
+  context.shadowBlur = 12
+  context.fillStyle = '#fff'
+  context.font = '700 42px system-ui, sans-serif'
+  context.fillText(state.overlay === 'rank_only' ? `#${slot.rank}` : title(), 36, 64)
+  context.font = '700 34px system-ui, sans-serif'
+  context.fillText(`#${slot.rank}`, 36, height - 72)
+  if (slot.caption) {
+    context.font = '600 28px system-ui, sans-serif'
+    context.fillText(slot.caption, 36, height - 32)
+  }
+  context.restore()
+}
+
+function safeFilename(value) { return value.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'video-combiner' }
+
+function exportManifest() { const payload = { ...templateData(), generated_at: new Date().toISOString(), browser_files: state.slots.filter((slot) => slot.file).map((slot) => slot.file.name), note: 'This browser manifest preserves the edit plan.' }; download(JSON.stringify(payload, null, 2), 'video-combiner-project.json', 'application/json') }
+function download(content, filename, type) { const blob = content instanceof Blob ? content : new Blob([content], { type }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = filename; link.style.display = 'none'; document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000) }
 
 initSlots()
 render()
