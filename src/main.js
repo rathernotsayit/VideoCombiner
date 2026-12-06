@@ -91,7 +91,7 @@ function render() {
         <aside class="side-column">
           <section class="card editor-card"><div class="section-kicker">02 / SELECTED CLIP</div><h3>Editing slot <span>#${slot?.rank ?? '—'}</span></h3><div class="selected-file">${slot?.file ? `<span class="file-dot"></span><span>${esc(slot.file.name)}</span>` : '<span class="empty">No video selected</span>'}</div><div class="editor-actions"><label class="button ghost">Select video<input id="slot-file" type="file" accept="video/*" hidden /></label><button class="button ghost" id="clear-file">Clear</button></div><div class="form-grid"><label>START <input id="start" value="${slot?.start.toFixed(2) ?? '0.00'}" /></label><label>END <input id="end" value="${slot?.end.toFixed(2) ?? '6.00'}" /></label><label class="full">CAPTION <input id="caption" value="${esc(slot?.caption ?? '')}" /></label></div><button class="button accent wide" id="apply-slot">Apply slot changes</button></section>
 
-          <section class="card url-card"><div class="card-heading"><div><div class="section-kicker">03 / BATCH SOURCES</div><h3>URL intake</h3></div><span class="beta">BROWSER MODE</span></div><p class="helper">Paste direct MP4, WebM, or MOV URLs and click Download URLs. The first button now downloads immediately; YouTube/X links require a server-side yt-dlp connector.</p><textarea id="url-input" placeholder="https://example.com/video.mp4\nhttps://youtube.com/...">${state.urls.join('\n')}</textarea><div class="url-actions"><button class="button accent" id="queue-urls">Download &amp; add videos</button><button class="button ghost" id="download-urls">Retry downloads</button><button class="button ghost" id="clear-urls">Clear</button></div><div class="queue">${state.urls.length ? state.urls.map((url, i) => `<div><span class="queue-number">${String(i + 1).padStart(2, '0')}</span><span>${esc(url)}</span><span class="queued">Ready to download</span></div>`).join('') : '<div class="empty">No URLs queued yet.</div>'}</div></section>
+          <section class="card url-card"><div class="card-heading"><div><div class="section-kicker">03 / BATCH SOURCES</div><h3>URL intake</h3></div><span class="beta">BROWSER MODE</span></div><p class="helper">Paste direct MP4, WebM, MOV, YouTube, or X/Twitter URLs and click Download &amp; add videos. Direct files download in the browser; social links use the server-side yt-dlp downloader.</p><textarea id="url-input" placeholder="https://example.com/video.mp4\nhttps://youtube.com/...">${state.urls.join('\n')}</textarea><div class="url-actions"><button class="button accent" id="queue-urls">Download &amp; add videos</button><button class="button ghost" id="download-urls">Retry downloads</button><button class="button ghost" id="clear-urls">Clear</button></div><div class="queue">${state.urls.length ? state.urls.map((url, i) => `<div><span class="queue-number">${String(i + 1).padStart(2, '0')}</span><span>${esc(url)}</span><span class="queued">Ready to download</span></div>`).join('') : '<div class="empty">No URLs queued yet.</div>'}</div></section>
 
           <section class="card export-card"><div class="section-kicker">04 / EXPORT SETUP</div><h3>Output settings</h3><div class="form-grid"><label>ASPECT<select id="ratio"><option value="shorts_9x16" ${state.ratio === 'shorts_9x16' ? 'selected' : ''}>9:16 Shorts</option><option value="landscape_16x9" ${state.ratio === 'landscape_16x9' ? 'selected' : ''}>16:9 Landscape</option></select></label><label>OVERLAY<select id="overlay"><option value="title_and_rank" ${state.overlay === 'title_and_rank' ? 'selected' : ''}>Title + rank</option><option value="rank_only" ${state.overlay === 'rank_only' ? 'selected' : ''}>Rank only</option><option value="none" ${state.overlay === 'none' ? 'selected' : ''}>None</option></select></label></div><div class="export-note"><span>i</span><div><strong>Browser video export</strong><br />Selected local clips are combined in this browser and downloaded as a WebM video. Nothing is uploaded.</div></div><button class="button export-button" id="export">Download video <span>↗</span></button></section>
         </aside>
@@ -161,34 +161,32 @@ async function downloadQueuedUrls() {
   button.disabled = true
   button.textContent = 'Downloading…'
   const files = []
-  const unsupported = []
   const failed = []
   for (const url of state.urls) {
     let parsed
     try { parsed = new URL(url) } catch { failed.push(`${url} (invalid URL)`); continue }
     const host = parsed.hostname.toLowerCase()
-    if (host.includes('youtube.com') || host === 'youtu.be' || host.includes('twitter.com') || host === 'x.com') {
-      unsupported.push(url)
-      continue
-    }
     try {
-      const response = await fetch(url)
+      const social = host.includes('youtube.com') || host === 'youtu.be' || host.includes('twitter.com') || host === 'x.com'
+      const response = social
+        ? await fetch('/api/download', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) })
+        : await fetch(url)
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const blob = await response.blob()
       if (!blob.type.startsWith('video/')) throw new Error('URL did not return a video file')
-      const rawName = decodeURIComponent(parsed.pathname.split('/').pop() || `download-${files.length + 1}.mp4`)
+      const headerName = response.headers.get('content-disposition')?.match(/filename="?([^";]+)"?/i)?.[1]
+      const rawName = headerName || decodeURIComponent(parsed.pathname.split('/').pop() || `download-${files.length + 1}.mp4`)
       const name = rawName.replace(/[^a-z0-9._-]/gi, '_')
       files.push(new File([blob], name, { type: blob.type }))
     } catch (error) {
-      failed.push(`${url} (${error.message || 'CORS or network error'})`)
+      failed.push(`${url} (${error.message || 'download error'})`)
     }
   }
   if (files.length) attachFiles(files, state.selected)
   const messages = []
   if (files.length) messages.push(`${files.length} direct video${files.length === 1 ? '' : 's'} downloaded`)
-  if (unsupported.length) messages.push(`${unsupported.length} YouTube/X link${unsupported.length === 1 ? '' : 's'} need a server downloader`)
-  if (failed.length) messages.push(`${failed.length} URL${failed.length === 1 ? '' : 's'} failed, often because of CORS`)
-  if (files.length && !unsupported.length && !failed.length) state.urls = []
+  if (failed.length) messages.push(`${failed.length} URL${failed.length === 1 ? '' : 's'} failed; check the URL or server log`)
+  if (files.length && !failed.length) state.urls = []
   state.notice = messages.join('. ') || 'No downloadable videos found.'
   render()
 }
