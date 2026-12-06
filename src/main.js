@@ -184,6 +184,7 @@ async function exportVideo() {
   button.innerHTML = 'Rendering video… <span>⌛</span>'
   state.notice = `Rendering ${clips.length} clip${clips.length === 1 ? '' : 's'} in your browser…`
   const urls = clips.map((slot) => ({ slot, url: URL.createObjectURL(slot.file) }))
+  let audioContext = null
   try {
     const portrait = state.ratio === 'shorts_9x16'
     const width = portrait ? 720 : 1280
@@ -194,10 +195,16 @@ async function exportVideo() {
     const context = canvas.getContext('2d')
     const video = document.createElement('video')
     video.playsInline = true
-    video.muted = true
+    video.muted = false
     video.preload = 'auto'
     const canvasStream = canvas.captureStream(30)
     const mediaStream = new MediaStream(canvasStream.getVideoTracks())
+    audioContext = new AudioContext()
+    const audioSource = audioContext.createMediaElementSource(video)
+    const audioDestination = audioContext.createMediaStreamDestination()
+    audioSource.connect(audioDestination)
+    mediaStream.addTrack(audioDestination.stream.getAudioTracks()[0])
+    await audioContext.resume()
     const mimeType = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find((type) => MediaRecorder.isTypeSupported(type))
     if (!mimeType) throw new Error('WebM recording is not supported by this browser.')
     const recorder = new MediaRecorder(mediaStream, { mimeType, videoBitsPerSecond: 6_000_000 })
@@ -228,6 +235,7 @@ async function exportVideo() {
   } catch (error) {
     state.notice = error.message || 'Video export failed.'
   } finally {
+    if (audioContext) await audioContext.close()
     urls.forEach(({ url }) => URL.revokeObjectURL(url))
     render()
   }
