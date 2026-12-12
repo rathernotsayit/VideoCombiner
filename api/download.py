@@ -1,4 +1,5 @@
 import json
+import mimetypes
 import os
 import tempfile
 from http.server import BaseHTTPRequestHandler
@@ -16,6 +17,17 @@ ALLOWED_HOSTS = (
     "youtube-nocookie.com",
     "twitter.com",
     "x.com",
+    "tiktok.com",
+    "vimeo.com",
+    "dailymotion.com",
+    "dai.ly",
+    "reddit.com",
+    "redd.it",
+    "instagram.com",
+    "facebook.com",
+    "fb.watch",
+    "streamable.com",
+    "twitch.tv",
 )
 
 
@@ -93,9 +105,11 @@ class handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length) or b"{}")
             url = str(payload.get("url", "")).strip()
             if not is_allowed_url(url):
-                return json_error(self, 400, "Only YouTube and X/Twitter URLs are supported by this downloader.")
+                return json_error(self, 400, "This platform is not enabled. Supported platforms include YouTube, X/Twitter, TikTok, Vimeo, Dailymotion, Reddit, Instagram, Facebook, Streamable, and Twitch.")
 
             title = "downloaded-video"
+            extension = "mp4"
+            media_type = "video/mp4"
             try:
                 with tempfile.TemporaryDirectory() as temp_dir:
                     output = str(Path(temp_dir) / "video.%(ext)s")
@@ -119,16 +133,18 @@ class handler(BaseHTTPRequestHandler):
                             downloaded = candidates[0]
                         data = downloaded.read_bytes()
                         title = str(info.get("title") or title)
+                        extension = downloaded.suffix.lstrip(".") or extension
+                        media_type = mimetypes.guess_type(str(downloaded))[0] or media_type
             except Exception:
                 if "youtube.com" not in url and "youtu.be" not in url:
                     raise
                 data, title = download_from_youtube_page(url)
             safe_title = "".join(c if c.isalnum() or c in " .-_" else "_" for c in title).strip()[:90] or "downloaded-video"
-            filename = f"{safe_title}.mp4"
+            filename = f"{safe_title}.{extension}"
 
             self.send_response(200)
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Type", media_type)
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
