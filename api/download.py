@@ -4,6 +4,7 @@ import tempfile
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import yt_dlp
@@ -134,4 +135,7 @@ class handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
         except Exception as error:
             message = str(error).strip().splitlines()[-1] if str(error).strip() else "The server could not download this video."
+            if isinstance(error, HTTPError) and error.code == 403:
+                message = "YouTube blocked this server's video stream (HTTP 403). Use a direct MP4 URL or a signed-in local downloader."
+                return json_error(self, 422, message)
             json_error(self, 502, message[:500])
