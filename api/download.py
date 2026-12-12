@@ -4,6 +4,7 @@ import tempfile
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 
 import yt_dlp
 
@@ -34,6 +35,47 @@ def json_error(handler, status: int, message: str):
     handler.wfile.write(body)
 
 
+def download_from_youtube_page(url: str):
+    """Fallback for YouTube pages where yt-dlp's player API is bot-blocked."""
+    request = Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    with urlopen(request, timeout=25) as response:
+        page = response.read(8 * 1024 * 1024).decode("utf-8", errors="ignore")
+    marker = '"streamingData":'
+    position = page.find(marker)
+    if position < 0:
+        raise RuntimeError("YouTube did not expose public streaming data for this video.")
+    start = page.find(":", position) + 1
+    decoder = json.JSONDecoder()
+    streaming, _ = decoder.raw_decode(page[start:])
+    formats = [item for item in streaming.get("formats", []) if item.get("url")]
+    formats = [item for item in formats if str(item.get("mimeType", "")).startswith("video/mp4")]
+    formats.sort(key=lambda item: int(item.get("height") or 0), reverse=True)
+    if not formats:
+        raise RuntimeError("YouTube page did not contain a downloadable MP4 format.")
+    selected = formats[0]
+    expected_size = int(selected.get("contentLength") or 0)
+    if expected_size > 50 * 1024 * 1024:
+        raise RuntimeError("The video is larger than the 50 MB server download limit.")
+    video_request = Request(selected["url"], headers={"User-Agent": request.headers["User-agent"]})
+    with urlopen(video_request, timeout=45) as response:
+        data = response.read(50 * 1024 * 1024 + 1)
+    if len(data) > 50 * 1024 * 1024:
+        raise RuntimeError("The video is larger than the 50 MB server download limit.")
+    title = "youtube-video"
+    details_position = page.find('"videoDetails":')
+    if details_position >= 0:
+        details_start = page.find(":", details_position) + 1
+        details, _ = decoder.raw_decode(page[details_start:])
+        title = str(details.get("title") or title)
+    return data, title
+
+
 class handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
@@ -52,32 +94,36 @@ class handler(BaseHTTPRequestHandler):
             if not is_allowed_url(url):
                 return json_error(self, 400, "Only YouTube and X/Twitter URLs are supported by this downloader.")
 
-            with tempfile.TemporaryDirectory() as temp_dir:
-                output = str(Path(temp_dir) / "video.%(ext)s")
-                options = {
-                    "format": "best[ext=mp4]/best",
-                    "outtmpl": output,
-                    "noplaylist": True,
-                    "quiet": True,
-                    "no_warnings": True,
-                    "retries": 2,
-                    "socket_timeout": 20,
-                    "max_filesize": 50 * 1024 * 1024,
-                }
-                with yt_dlp.YoutubeDL(options) as downloader:
-                    info = downloader.extract_info(url, download=True)
-                    downloaded = Path(downloader.prepare_filename(info))
-                    if not downloaded.exists():
-                        candidates = list(Path(temp_dir).glob("video.*"))
-                        if not candidates:
-                            raise FileNotFoundError("Downloaded video was not found.")
-                        downloaded = candidates[0]
-                    data = downloaded.read_bytes()
-                    if len(data) > 50 * 1024 * 1024:
-                        return json_error(self, 413, "The video is larger than the 50 MB server download limit.")
-                    title = str(info.get("title") or "downloaded-video")
-                    safe_title = "".join(c if c.isalnum() or c in " .-_" else "_" for c in title).strip()[:90] or "downloaded-video"
-                    filename = f"{safe_title}.mp4"
+            title = "downloaded-video"
+            try:
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    output = str(Path(temp_dir) / "video.%(ext)s")
+                    options = {
+                        "format": "best[ext=mp4]/best",
+                        "outtmpl": output,
+                        "noplaylist": True,
+                        "quiet": True,
+                        "no_warnings": True,
+                        "retries": 2,
+                        "socket_timeout": 20,
+                        "max_filesize": 50 * 1024 * 1024,
+                    }
+                    with yt_dlp.YoutubeDL(options) as downloader:
+                        info = downloader.extract_info(url, download=True)
+                        downloaded = Path(downloader.prepare_filename(info))
+                        if not downloaded.exists():
+                            candidates = list(Path(temp_dir).glob("video.*"))
+                            if not candidates:
+                                raise FileNotFoundError("Downloaded video was not found.")
+                            downloaded = candidates[0]
+                        data = downloaded.read_bytes()
+                        title = str(info.get("title") or title)
+            except Exception:
+                if "youtube.com" not in url and "youtu.be" not in url:
+                    raise
+                data, title = download_from_youtube_page(url)
+            safe_title = "".join(c if c.isalnum() or c in " .-_" else "_" for c in title).strip()[:90] or "downloaded-video"
+            filename = f"{safe_title}.mp4"
 
             self.send_response(200)
             self.send_header("Access-Control-Allow-Origin", "*")
