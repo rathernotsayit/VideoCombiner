@@ -93,7 +93,7 @@ function render() {
         <aside class="side-column">
           <section class="card editor-card"><div class="section-kicker">02 / SELECTED CLIP</div><h3>Editing slot <span>#${slot?.rank ?? '—'}</span></h3><div class="selected-file">${slot?.file ? `<span class="file-dot"></span><span>${esc(slot.file.name)}</span>` : '<span class="empty">No video selected</span>'}</div><div class="editor-actions"><label class="button ghost">Select video<input id="slot-file" type="file" accept="video/*" hidden /></label><button class="button ghost" id="clear-file">Clear</button></div><div class="form-grid"><label>START <input id="start" value="${slot?.start.toFixed(2) ?? '0.00'}" /></label><label>END <input id="end" value="${slot?.end.toFixed(2) ?? '6.00'}" /></label><label class="full">CAPTION <input id="caption" value="${esc(slot?.caption ?? '')}" /></label></div><button class="button accent wide" id="apply-slot">Apply slot changes</button></section>
 
-          <section class="card url-card"><div class="card-heading"><div><div class="section-kicker">03 / BATCH SOURCES</div><h3>URL intake</h3></div><span class="beta">BROWSER MODE</span></div><p class="helper">Paste direct video URLs or supported platform links from YouTube, X/Twitter, TikTok, Vimeo, Dailymotion, Reddit, Instagram, Facebook, Streamable, or Twitch. Supported platform links use the server-side yt-dlp downloader.</p><textarea id="url-input" placeholder="https://example.com/video.mp4\nhttps://www.tiktok.com/...">${state.urls.join('\n')}</textarea><div class="url-actions"><button class="button accent" id="queue-urls">Download &amp; add videos</button><button class="button ghost" id="download-urls">Retry downloads</button><button class="button ghost" id="clear-urls">Clear</button></div><div class="queue">${state.urls.length ? state.urls.map((url, i) => `<div><span class="queue-number">${String(i + 1).padStart(2, '0')}</span><span>${esc(url)}</span><span class="queued">Ready to download</span></div>`).join('') : '<div class="empty">No URLs queued yet.</div>'}</div></section>
+          <section class="card url-card"><div class="card-heading"><div><div class="section-kicker">03 / BATCH SOURCES</div><h3>URL intake</h3></div><span class="beta">BROWSER MODE</span></div><p class="helper">Paste direct video URLs or supported platform links from YouTube, X/Twitter, TikTok, Vimeo, Dailymotion, Reddit, Instagram, Facebook, Streamable, or Twitch. Choose whether to download files only or also add them to the storyboard.</p><textarea id="url-input" placeholder="https://example.com/video.mp4\nhttps://www.tiktok.com/...">${state.urls.join('\n')}</textarea><div class="url-actions"><button class="button accent" id="queue-urls">Download &amp; add</button><button class="button accent" id="download-only">Download only</button><button class="button ghost" id="download-urls">Retry</button><button class="button ghost" id="clear-urls">Clear</button></div><div class="queue">${state.urls.length ? state.urls.map((url, i) => `<div><span class="queue-number">${String(i + 1).padStart(2, '0')}</span><span>${esc(url)}</span><span class="queued">Ready to download</span></div>`).join('') : '<div class="empty">No URLs queued yet.</div>'}</div></section>
 
           <section class="card export-card"><div class="section-kicker">04 / EXPORT SETUP</div><h3>Output settings</h3><div class="form-grid"><label>ASPECT<select id="ratio"><option value="shorts_9x16" ${state.ratio === 'shorts_9x16' ? 'selected' : ''}>9:16 Shorts</option><option value="landscape_16x9" ${state.ratio === 'landscape_16x9' ? 'selected' : ''}>16:9 Landscape</option></select></label><label>OVERLAY<select id="overlay"><option value="title_and_rank" ${state.overlay === 'title_and_rank' ? 'selected' : ''}>Title + rank</option><option value="rank_only" ${state.overlay === 'rank_only' ? 'selected' : ''}>Rank only</option><option value="none" ${state.overlay === 'none' ? 'selected' : ''}>None</option></select></label></div><div class="export-note"><span>i</span><div><strong>Browser video export</strong><br />Selected local clips are combined in this browser and downloaded as a WebM video. Nothing is uploaded.</div></div><button class="button export-button" id="export">Download video <span>↗</span></button></section>
         </aside>
@@ -127,8 +127,9 @@ function bindEvents() {
   $('#drop-zone').addEventListener('drop', (event) => { event.preventDefault(); $('#drop-zone').classList.remove('dragging'); attachFiles([...event.dataTransfer.files].filter((file) => file.type.startsWith('video/'))) })
   $('#clear-file').addEventListener('click', () => { state.slots[state.selected].file = null; state.slots[state.selected].path = ''; state.notice = 'Selected clip cleared.'; render() })
   $('#apply-slot').addEventListener('click', applySlot)
-  $('#queue-urls').addEventListener('click', () => { const values = $('#url-input').value.match(/https?:\/\/[^\s,]+/gi) || []; state.urls = [...new Set([...state.urls, ...values.map((url) => url.replace(/[.,;!?)]$/, ''))])]; state.notice = `${values.length} URL(s) found. Downloading now…`; render(); downloadQueuedUrls() })
-  $('#download-urls').addEventListener('click', downloadQueuedUrls)
+  $('#queue-urls').addEventListener('click', () => { const values = addInputUrlsToQueue(); if (values.length) downloadQueuedUrls(true) })
+  $('#download-only').addEventListener('click', () => { const values = addInputUrlsToQueue(); if (values.length) downloadQueuedUrls(false) })
+  $('#download-urls').addEventListener('click', () => downloadQueuedUrls(true))
   $('#clear-urls').addEventListener('click', () => { state.urls = []; render() })
   $('#save-template').addEventListener('click', saveTemplate)
   $('#load-template').addEventListener('change', loadTemplate)
@@ -153,13 +154,21 @@ function attachFiles(files, startIndex = state.selected) {
   render()
 }
 
-async function downloadQueuedUrls() {
+function addInputUrlsToQueue() {
+  const values = $('#url-input').value.match(/https?:\/\/[^\s,]+/gi) || []
+  state.urls = [...new Set([...state.urls, ...values.map((url) => url.replace(/[.,;!?)]$/, ''))])]
+  state.notice = `${values.length} URL(s) found. Downloading now…`
+  render()
+  return values
+}
+
+async function downloadQueuedUrls(addToStoryboard = true) {
   if (!state.urls.length) {
     state.notice = 'Add at least one URL to the queue first.'
     render()
     return
   }
-  const button = $('#download-urls')
+  const button = addToStoryboard ? $('#download-urls') : $('#download-only')
   button.disabled = true
   button.textContent = 'Downloading…'
   const files = []
@@ -183,16 +192,18 @@ async function downloadQueuedUrls() {
       const headerName = response.headers.get('content-disposition')?.match(/filename="?([^";]+)"?/i)?.[1]
       const rawName = headerName || decodeURIComponent(parsed.pathname.split('/').pop() || `download-${files.length + 1}.mp4`)
       const name = rawName.replace(/[^a-z0-9._-]/gi, '_')
-      files.push(new File([blob], name, { type: blob.type }))
+      if (addToStoryboard) files.push(new File([blob], name, { type: blob.type }))
+      else download(blob, name, blob.type)
     } catch (error) {
       failed.push(`${url} (${error.message || 'download error'})`)
     }
   }
   if (files.length) attachFiles(files, state.selected)
   const messages = []
-  if (files.length) messages.push(`${files.length} direct video${files.length === 1 ? '' : 's'} downloaded`)
+  const downloadedCount = addToStoryboard ? files.length : state.urls.length - failed.length
+  if (downloadedCount > 0) messages.push(`${downloadedCount} video${downloadedCount === 1 ? '' : 's'} downloaded${addToStoryboard ? ' and added' : ''}`)
   if (failed.length) messages.push(`${failed.length} URL${failed.length === 1 ? '' : 's'} failed: ${failed[0].slice(0, 220)}`)
-  if (files.length && !failed.length) state.urls = []
+  if (downloadedCount > 0 && !failed.length) state.urls = []
   state.notice = messages.join('. ') || 'No downloadable videos found.'
   render()
 }
